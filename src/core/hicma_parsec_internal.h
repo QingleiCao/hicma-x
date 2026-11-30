@@ -1096,20 +1096,23 @@ typedef struct parsec_potrf_stream_workspace_s {
 } parsec_potrf_stream_workspace_t;
 
 /**
- * @brief GPU workspace for POTRF operations
+ * The GEMM operand caches of a GPU (see hicma_operand_cache_t), one per size of
+ * the tiles they hold, so that every slot of a cache has the same size
  */
-/** Operand caches of a GPU, by what a cached tile holds */
 enum {
-    HICMA_OPC_FP8 = 0,  /**< FP8 GEMM operands (transposed, padded, scale after the entries) */
-    HICMA_OPC_2B,       /**< FP16 and BF16 tiles */
-    HICMA_OPC_4B,       /**< FP32 tiles */
-    HICMA_OPC_NUM
+    HICMA_OPERAND_CACHE_FP8 = 0,  /**< FP8 GEMM operands (transposed, padded, scale after the entries) */
+    HICMA_OPERAND_CACHE_16BIT,    /**< FP16 and BF16 tiles */
+    HICMA_OPERAND_CACHE_32BIT,    /**< FP32 tiles */
+    HICMA_OPERAND_CACHE_COUNT     /**< Number of operand caches per GPU */
 };
 
+/**
+ * @brief GPU workspace for POTRF operations
+ */
 typedef struct parsec_potrf_gpu_workspace_s {
     parsec_potrf_stream_workspace_t *stream_workspace;  /**< Stream workspace */
     parsec_device_cuda_module_t *cuda_device;           /**< CUDA device module */
-    struct hicma_operand_cache_s *operand_cache[HICMA_OPC_NUM];  /**< NULL when off */
+    struct hicma_operand_cache_s *operand_cache[HICMA_OPERAND_CACHE_COUNT];  /**< NULL when off */
 } parsec_potrf_gpu_workspace_t;
 
 /**

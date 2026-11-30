@@ -261,7 +261,7 @@ void hicma_operand_cache_stats( hicma_parsec_data_t *data, uint64_t stats[5], in
     for( int q = 0; q < 5; q++ ) stats[q] = 0;
     if( NULL == data->ws_gpu ) return;
     for( int i = 0; i < (int)parsec_nb_devices; i++ ) {
-        for( int t = 0; t < HICMA_OPC_NUM; t++ ) {
+        for( int t = 0; t < HICMA_OPERAND_CACHE_COUNT; t++ ) {
             hicma_operand_cache_t *c = data->ws_gpu->gpu_workspace[i].operand_cache[t];
             if( NULL == c ) continue;
             pthread_mutex_lock(&c->lock);
@@ -309,7 +309,7 @@ void workspace_memory_free( parsec_potrf_workspace_t *ws)
         if( NULL == device ) continue;
         if( device->type != PARSEC_DEV_CUDA && device->type != PARSEC_DEV_HIP ) continue;
 
-        for( int t = 0; t < HICMA_OPC_NUM; t++ ) {
+        for( int t = 0; t < HICMA_OPERAND_CACHE_COUNT; t++ ) {
             hicma_operand_cache_destroy(ws->gpu_workspace[i].operand_cache[t], ws->gpu_workspace[i].cuda_device);
             ws->gpu_workspace[i].operand_cache[t] = NULL;
         }
@@ -861,11 +861,11 @@ void gpu_temporay_buffer_init( hicma_parsec_data_t *data, hicma_parsec_params_t 
         {
             parsec_potrf_gpu_workspace_t *gw = &data->ws_gpu->gpu_workspace[i];
             if( params->fp8_enabled ) {
-                gw->operand_cache[HICMA_OPC_FP8] = hicma_operand_cache_create(cuda_device, params, mb,
+                gw->operand_cache[HICMA_OPERAND_CACHE_FP8] = hicma_operand_cache_create(cuda_device, params, mb,
                         (size_t)hicma_fp8_tile_bytes(mb));
             }
-            gw->operand_cache[HICMA_OPC_2B] = hicma_operand_cache_create(cuda_device, params, mb, (size_t)mb * nb * 2);
-            gw->operand_cache[HICMA_OPC_4B] = hicma_operand_cache_create(cuda_device, params, mb, (size_t)mb * nb * 4);
+            gw->operand_cache[HICMA_OPERAND_CACHE_16BIT] = hicma_operand_cache_create(cuda_device, params, mb, (size_t)mb * nb * 2);
+            gw->operand_cache[HICMA_OPERAND_CACHE_32BIT] = hicma_operand_cache_create(cuda_device, params, mb, (size_t)mb * nb * 4);
             for(int j = 2; j < cuda_device->super.max_exec_streams; j++) {
                 gw->stream_workspace[j].operand_cache = gw->operand_cache;
             }

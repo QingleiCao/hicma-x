@@ -278,8 +278,12 @@ static void hicma_parsec_warn_sr_hp_cpu(void)
         abort();                                                                 \
     } while(0)
 
-/* The FP32 copy of an FP64 panel tile for a CPU GEMM: a copy in the host
- * operand cache (pinned, handle) or a work buffer of `pool` (buf) */
+/* The FP32 copy of an FP64 panel tile that a CPU GEMM of kind 10 reads (runs
+ * without GPUs, runtime decisions). Either the host operand cache has it
+ * (handle: its cache entry, which stays in the cache at least until
+ * hicma_cpu_operand_done, so it cannot be evicted while the GEMM reads it), or,
+ * with the cache off or full, it was converted for this GEMM alone into a work
+ * buffer of `pool` (buf). */
 typedef struct hicma_cpu_operand_s {
     void *buf;
     parsec_memory_pool_t *pool;
@@ -320,8 +324,12 @@ static void hicma_cpu_operand_done(hicma_parsec_params_t *params_tlr, parsec_til
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-/* A GEMM operand held in a slot of an operand cache until the GEMM reading it
- * is enqueued (hicma_operand_release) */
+/* A GEMM operand that lives in a slot of a GPU operand cache. From
+ * hicma_operand_cache_get until hicma_operand_release the slot is held (its
+ * `pins` count is up), so no other stream can overwrite it in between. The
+ * release comes right after the GEMM that reads the slot is enqueued: it
+ * records the slot's `done` event of this stream behind that GEMM, and a later
+ * overwrite of the slot waits for that event. */
 typedef struct hicma_operand_hold_s {
     hicma_operand_cache_t *c;
     void *buf;
@@ -332,11 +340,11 @@ static hicma_operand_cache_t *hicma_operand_cache_for(parsec_potrf_stream_worksp
 {
     if( NULL == ws->operand_cache ) return NULL;
     switch( dst_type ) {
-        case OMNICAST_FP8_E4M3: return ws->operand_cache[HICMA_OPC_FP8];
+        case OMNICAST_FP8_E4M3: return ws->operand_cache[HICMA_OPERAND_CACHE_FP8];
         case OMNICAST_FP16:
-        case OMNICAST_BF16:     return ws->operand_cache[HICMA_OPC_2B];
-        case OMNICAST_FP32:     return ws->operand_cache[HICMA_OPC_4B];
-        default:           return NULL;
+        case OMNICAST_BF16:     return ws->operand_cache[HICMA_OPERAND_CACHE_16BIT];
+        case OMNICAST_FP32:     return ws->operand_cache[HICMA_OPERAND_CACHE_32BIT];
+        default:                return NULL;
     }
 }
 
