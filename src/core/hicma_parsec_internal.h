@@ -909,6 +909,10 @@ typedef struct hicma_parsec_params_s {
     int info;                    /**< Return status information */
     int *info_gpu;               /**< GPU return status information */
     int info_gpu_pinned;         /**< info_gpu was allocated with cudaMallocHost/hipHostMalloc */
+    int dense_contiguous;        /**< 1: the matrix is in dcAd, one contiguous allocation of full
+                                      tiles (every tile dense: band_size_dense >= NT, no --auto_band,
+                                      no --adaptive_memory); 0: in dcA. Set by hicma_parsec_data_init;
+                                      read through hicma_parsec_matrix_A() */
     int dcAd_host_registered;    /**< dcAd.mat was pinned with cudaHostRegister */
 
     /* ========================================================================
@@ -1216,6 +1220,21 @@ typedef struct hicma_parsec_data_s {
     parsec_potrf_workspace_t *ws_gpu;        /**< GPU workspace */
 #endif
 } hicma_parsec_data_t;
+
+/**
+ * @brief The descriptor of the matrix A that the generation, the conversions,
+ * the factorization and the checks work on
+ *
+ * data->dcAd (one contiguous allocation of full tiles) when every tile is
+ * dense and stays dense, data->dcA (band and off-band, able to hold low-rank
+ * tiles) otherwise; hicma_parsec_data_init decides (params->dense_contiguous).
+ */
+static inline parsec_tiled_matrix_t *hicma_parsec_matrix_A(hicma_parsec_data_t *data,
+                                                           const hicma_parsec_params_t *params)
+{
+    return params->dense_contiguous ? (parsec_tiled_matrix_t *)&data->dcAd
+                                    : (parsec_tiled_matrix_t *)&data->dcA;
+}
 
 /* ============================================================================
  * Supporting data structures

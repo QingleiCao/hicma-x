@@ -766,6 +766,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->send_full_tile  = 0;            // Disable full tile sending (0=compressed, 1=full tiles)
     params->HNB = 300;                      // Subtile size for recursive algorithms (inner block size)
     params->auto_band = 0;                  // Disable automatic band size tuning (0=manual, 1=auto)
+    params->dense_contiguous = 0;           // Set by hicma_parsec_data_init (hicma_parsec_matrix_A)
     params->reorder_gemm = 0;               // Disable GEMM reordering (0=disabled, 1=enabled)
     params->kind_of_cholesky = DENSE_MP_GPU; // Default Cholesky type: Dense Mixed Precision
     
@@ -2637,8 +2638,10 @@ int hicma_parsec_data_init( hicma_parsec_data_t *data, hicma_parsec_params_t *pa
      * Conditional memory allocation for dense matrices
      * =========================================== */
     
-    // Allocate memory for dense computation when band size covers entire matrix
-    if( band_size_dense >= NT && 0 == auto_band && !params->adaptive_memory ) {
+    // Allocate memory for dense computation when band size covers entire matrix:
+    // from here on the matrix is dcAd (hicma_parsec_matrix_A)
+    params->dense_contiguous = (band_size_dense >= NT && 0 == auto_band && !params->adaptive_memory);
+    if( params->dense_contiguous ) {
         
         // Allocate memory for dense matrix descriptor
 #if !GENOMICS
@@ -3296,7 +3299,7 @@ void hicma_parsec_memory_flush_choleksy( parsec_context_t *parsec,
         hicma_parsec_data_t *data, 
         hicma_parsec_params_t *params ) {
     /* If matrix is dense */
-    if( params->band_size_dense >= params->NT && params->auto_band == 0 && !params->adaptive_memory ) {
+    if( params->dense_contiguous ) {
 #if GENOMICS
         parsec_memory_free_tile(parsec, (parsec_tiled_matrix_t*)&data->dcAd, params, 1);
 #else

@@ -160,10 +160,7 @@ hicma_parsec_convert_d2s_New(parsec_context_t *parsec,
         VERBOSE_PRINT(params_tlr->rank, params_tlr->verbose, (YEL"Convert DP to SP and reallocate in SP\n"RESET));
     }
 
-    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcA;
-    if( params_tlr->band_size_dense >= params_tlr->NT && params_tlr->auto_band == 0 && !params_tlr->adaptive_memory ) {
-        A = (parsec_tiled_matrix_t *)&data->dcAd;
-    }
+    parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params_tlr);
     parsec_tiled_matrix_t *Ar = (parsec_tiled_matrix_t *)&data->dcAr;
 
     parsec_taskpool_t* convert_d2s_taskpool;
