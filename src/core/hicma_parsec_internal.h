@@ -206,7 +206,7 @@ static inline const char *hicma_cusolver_status_string(cusolverStatus_t s)
  *  of a GPU kernel fails. The kernels enqueue their work and return, so a
  *  failed call leaves a tile without its update and the factor wrong; a
  *  failure means a wrong argument, a broken handle or a dead GPU context,
- *  not a condition to recover from (as HICMA_OMC for OmniCast). */
+ *  not a condition to recover from (as HICMA_OMNICAST for OmniCast). */
 #define HICMA_CUBLAS(call) do {                                                    \
         cublasStatus_t hicma_cublas_status_ = (call);                              \
         if( CUBLAS_STATUS_SUCCESS != hicma_cublas_status_ ) {                      \
@@ -1133,8 +1133,8 @@ typedef struct hicma_operand_cache_slot_s {
     const void *desc;      /**< Matrix of the cached tile */
     size_t tile;           /**< Tile index, hicma_tile_idx(m, k) */
     int epoch;             /**< operand_cache_epoch of the conversion */
-    int src_type;          /**< omc_dtype_t the tile was converted from */
-    int dst_type;          /**< omc_dtype_t it was converted to */
+    int src_type;          /**< omnicast_dtype_t the tile was converted from */
+    int dst_type;          /**< omnicast_dtype_t it was converted to */
     int sr;                /**< Stochastic rounding */
     float scale;           /**< Host scale of the conversion (1: none) */
     int valid;             /**< Holds a converted tile */
