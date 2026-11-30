@@ -668,8 +668,11 @@ static size_t hicma_gpu_zone_bytes(const zone_malloc_t *zone, const void *ptr)
 }
 #endif
 
-/* See hicma_parsec_core.h. The copy's old content is stale (the stage-in
- * replaces it), so it is not kept. */
+/* See hicma_parsec_core.h. It only acts after a CPU GEMM of kind 10 widened a
+ * tile to FP64 in a process with GPUs, which needs a forced CPU placement (by
+ * default every GEMM of a GPU run is on a GPU); otherwise every GPU copy is
+ * large enough and this is parsec_default_gpu_stage_in. The copy's old content
+ * is stale (the stage-in replaces it), so it is not kept. */
 int hicma_gpu_stage_in(parsec_gpu_task_t *gtask, uint32_t flow_mask,
                        parsec_gpu_exec_stream_t *gpu_stream)
 {

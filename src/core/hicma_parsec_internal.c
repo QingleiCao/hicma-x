@@ -129,9 +129,6 @@ char* str_problem[NB_PROBLEM]={
  */
 DATATYPE_ANALYSIS *dist_array;
 
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-#endif
-
 /**
  * @brief Configuration option structure for improved argument management
  * 
@@ -1476,8 +1473,8 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     }
 
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    /* Kinds 1-4 have CUDA bodies only; on HIP their wrappers would install the
-     * GPU hooks on the wrong chore and run on the CPU with GPU statistics. */
+    /* Kinds 1-4 have CUDA bodies only (no type=HIP body in their JDFs): on HIP
+     * every task would run on the CPU although --gpus asks for GPUs. */
     if( params->gpus > 0
         && (DENSE_TLR_MP == params->kind_of_cholesky || DENSE_TLR_DP == params->kind_of_cholesky
             || DENSE_MP_BAND == params->kind_of_cholesky || DENSE_SP_HP_BAND == params->kind_of_cholesky) ) {
@@ -1720,12 +1717,6 @@ int hicma_parsec_params_init(hicma_parsec_params_t *params, char **argv)
     // Norm tracking for each tile
     params->norm_tile = (double *)calloc( params->MT * params->NT, sizeof(double) );        // Main matrix norms
     params->norm_tileB = (double *)calloc( params->NT * params->KT, sizeof(double) );        // Main matrix norms
-
-    /* ===========================================
-     * Initialize problem type strings
-     * =========================================== */
-    
-    // Copy problem type strings to parameter structure
 
     /* ===========================================
      * Initialize timing variables

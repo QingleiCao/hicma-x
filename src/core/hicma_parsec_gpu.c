@@ -154,6 +154,7 @@ void disable_GPU( parsec_taskpool_t * tp ) {
             tp->devices_index_mask &= ~(1<<i);
     }
 }
+
 int lookup_gpu_workspace_j( parsec_device_cuda_module_t *cuda_device,
         parsec_cuda_exec_stream_t *cuda_stream ) {
     int j;
@@ -531,12 +532,15 @@ void gpu_handle_fini( hicma_parsec_data_t *data ) {
 }
 
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-/* rocBLAS and rocSOLVER set a handle up (workspace, kernel code objects) at
- * its first call, which in a GPU run happened inside the factorization: on an
- * MI210 the first dense factorization at N=8192 took 0.52 s and the next ones
- * 0.055 s (DPLASMA: 0.126 s, then 0.060 s). Call every handle of a stream once,
- * at tile size, with the routines and precisions the Cholesky uses; the
- * buffers are scratch and are zeroed again afterwards. */
+/* rocBLAS sets a handle up (workspace, kernel code objects) at its first
+ * call, which in a GPU run happened inside the factorization: on an MI210 the
+ * first dense factorization at N=8192 took 0.52 s and the next ones 0.055 s
+ * (DPLASMA: 0.126 s, then 0.060 s; 0.058 s for the first one with this
+ * warm-up). Call every handle of a stream once, at tile size, with the
+ * routines and precisions the Cholesky uses, including the GPU POTRF
+ * (hicma_potrf_lower_hip_*, which calls hipBLAS); the buffers are scratch and
+ * are zeroed again afterwards. HIP only: the gap was measured on AMD GPUs;
+ * CUDA builds have no such warm-up. */
 static void hicma_gpu_handles_warmup( parsec_potrf_stream_workspace_t *sw, hipStream_t stream, int mb )
 {
     void *A = sw->gpu_buffer_A, *B = sw->gpu_buffer_B, *C = sw->gpu_buffer_C;

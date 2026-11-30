@@ -326,8 +326,9 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
 - `hicma_parsec_matrix_sum(parsec, A, Ar, decisions, lower)`: the sum of a
   tiled matrix whose tiles are stored in different precisions (FP64/FP32 per
   decision, low-rank U and V with their ranks), identical on every process and
-  for every process grid; replaces the single-precision `matrix_dsum` and
-  `matrix_ssum`, whose tile task never stored its partial sum. Test
+  for every process grid; replaces `matrix_dsum` and `matrix_ssum`, which
+  read every tile in one precision (FP64 or FP32) whatever its storage and
+  added the per-tile sums in scheduling order. Test
   `testing_matrix_sum` (CTest `matrix_sum`, `matrix_sum_np2`), including
   low-rank tiles in a partial last tile row, where V has more rows than U.
 - The compile-time switches of `hicma_parsec_internal.h` can be set with
