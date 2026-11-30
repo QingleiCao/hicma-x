@@ -106,7 +106,10 @@ before/after timing comparisons. The last rounds built the release
 candidate from a fresh clone, with the submodules as GitHub serves them:
 CTest passed on two CPU-only nodes (Broadwell, Zen 4), an A100, an H100, a
 V100 and a Radeon VII, and again on Broadwell, the A100 and the Radeon VII
-with OmniCast 2.1.1 (chapters 3 and 12 of the report).
+with OmniCast 2.1.1 (chapters 3 and 12 of the report). After the review,
+with OmniCast 2.2.0, CTest passed again on a Skylake-SP CPU, the A100 and two
+Radeon VIIs, and the validation matrices gave the same residuals and GEMM
+counts as before (chapter 3).
 
 ### Upgrading from 0.1.0
 
