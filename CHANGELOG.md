@@ -95,9 +95,10 @@ based on, `docs/release-improvement-plan.md` the task list and its status,
   launched, and the error stays for the code that caused it. "Not ready",
   which HIP records after PaRSEC polls an unfinished event, is not an error
   (2.1.0 stopped 11 Radeon VII tests on it; the report, chapter 12).
-- OmniCast 2.2.0: OmniCast's names are spelled out (`omnicast_convert`,
-  `omnicast_gpu_convert_2d`, `OMNICAST_FP64`, ...; they were `omc_` /
-  `OMC_`), with the old names kept as deprecated aliases until OmniCast 3.0.
+- OmniCast 2.2.0 (QingleiCao/OmniCast#6, tag `v2.2.0`): OmniCast's names
+  are spelled out (`omnicast_convert`, `omnicast_gpu_convert_2d`,
+  `OMNICAST_FP64`, ...; they were `omc_` / `OMC_`), with the old names kept
+  as deprecated aliases until OmniCast 3.0.
   HiCMA-X uses the new names only (it builds with `OMNICAST_NO_COMPAT`), and
   its check wrapper is `HICMA_OMNICAST()` (was `HICMA_OMC()`), like
   `HICMA_CUBLAS()`. An install adds `include/omnicast/omnicast_compat.h`. No
