@@ -946,6 +946,10 @@ V100:
 
   As a result, no mixed strategy beats FP64 direct on either GPU at these sizes. The fastest mixed one is RAP 1e-6 on the V100 (4.41 s against 4.31 s) and AP 1e-8 on the H100 (3.08 s against 1.46 s).
 - **Each refinement iteration costs 0.15 to 0.2 s at N = 40960** (one A·v, one M⁻¹). With one right-hand side, the time goes into task and launch overhead of the tiled kernels, not into bandwidth.
+- **Stage C, first part (2b4c016, 2026-12-02).** The factor is widened to FP64 on the GPU and stays there for the solves (`--ir_gpu_s2d 1`, see the conversion item of the solve description above). Measured on the core timing set with host-conversion controls in the same rounds, N = 40960, nugget 1e-1:
+  - V100: the conversion and transfer go from 0.93 s to 0.53 s; RAP 1e-6 needs 0.79 of the FP64 time (0.86 with the host conversion in the same rounds); six of the eight mixed strategies are faster than FP64, and RAP 1e-6 is 3 % faster at N = 30720.
+  - H100: from 1.34 s to 0.39 s; the best mixed strategy needs 3.16 times the FP64 time (3.66 before). The copy of A, the scaling and the conversions before the factorization still add about 3.3 s to an FP64 solve of 1.45 s.
+  - What is left of the conversion is the copy of the widened tiles back to the host, which PaRSEC makes for every tile a GPU task writes to the matrix.
 - **What would close the gap** (plan stage C):
   - a triangular solve that reads each tile in its storage precision on the GPU, which removes the conversion back and the re-send;
   - fewer, larger tasks per refinement iteration.
