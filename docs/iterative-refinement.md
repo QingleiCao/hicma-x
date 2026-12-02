@@ -61,7 +61,7 @@ The six strategies of the study:
 Precision of each strategy's operations:
 - **FP16 + IR, AP + IR, RAP + IR and FP32 + IR** run on kind 10.
   - Diagonal tiles: POTRF and SYRK in FP64.
-  - Off-diagonal tiles: TRSM in FP32 and GEMMs in the precision of the map. FP16 GEMMs take FP16 inputs and accumulate in FP32 on tensor cores.
+  - Off-diagonal tiles are stored in FP32, or in FP64 when the map says FP64. TRSM runs in the storage precision of its tile, and GEMMs in the precision of the map. FP16 is never a storage format: an FP16 GEMM takes FP16 copies of its two operands and accumulates into the FP32 tile.
 - **FP16-MAGMA** runs on kind 9. Its diagonal POTRF and SYRK are FP32, as in MAGMA's `dshposv` (Abdelfattah, Tomov, Dongarra, ICCS 2020).
 
 Every run prints one line per right-hand side and solver:
@@ -200,14 +200,14 @@ FP64 direct solves every matrix with 0 iterations; it is the accuracy reference.
 
 ### 4.2 Factorizations compared
 
-All run on kind 10, except FP16-MAGMA (kind 9) and FP64 (kind 5). On kind 10, the diagonal tiles (POTRF, SYRK) are always FP64, and TRSM is FP32 on every off-diagonal tile; only the GEMMs change precision.
+All run on kind 10, except FP16-MAGMA (kind 9) and FP64 (kind 5). On kind 10, the diagonal tiles (POTRF, SYRK) are always FP64. An off-diagonal tile is stored in FP64 if its precision is FP64 and in FP32 otherwise, and its TRSM runs in that storage precision (FP32 for FP16 and FP32 tiles).
 
 | Factorization | Off-diagonal GEMMs | How the precision is chosen |
 |---|---|---|
 | FP16 | all FP16 (tensor cores, FP32 accumulation) | fixed |
 | FP16-MAGMA | all FP16, with an FP32 diagonal, as MAGMA's `dshposv` | fixed |
 | AP ε (ε = 1e-4, 1e-6, 1e-8) | FP16, FP32 or FP64 per tile | before the factorization, from the tile norms of A: a tile is FP16 if ‖A_ij‖·NT/‖A‖ < ε/u₁₆, FP32 if below ε/u₃₂, FP64 otherwise. Every GEMM that updates a tile runs in that tile's precision |
-| RAP ε | FP16, FP32 or FP64 per GEMM | during the factorization: the same test applied to each GEMM's ‖L_ik‖·‖L_jk‖ |
+| RAP ε | FP16, FP32 or FP64 per GEMM | during the factorization: the same test applied to each GEMM's ‖L_ik‖·‖L_jk‖. The static map sets the initial storage; an FP64 GEMM promotes an FP32 tile to FP64, and an FP64 tile that has received all its GEMMs is tested once more on its own norm and may go back to FP32. An FP16 or FP32 GEMM into an FP64 tile computes the product in FP32 and subtracts it in FP64 |
 | FP32 | all FP32 | fixed |
 | FP64 direct | all FP64 | fixed; one solve, no refinement |
 
@@ -221,7 +221,7 @@ The precision AP and RAP choose depends on the matrix; section 4.8 gives the FP1
 - **Scaling.** Every diagonal entry of a matrix is the same, so the scaling multiplies the matrix by a scalar, and κ of the scaled matrix equals κ₁(A).
 - **κ₁(A)** is the Hager–Higham estimate from the FP64 factor (section 5.2).
 
-**Decay.** The correlation length β sets how fast the tile norms decay away from the diagonal: the smaller β, the faster. The last column of the table measures the decay as the number of off-diagonal tiles AP 1e-4 stores in FP16.
+**Decay.** The correlation length β sets how fast the tile norms decay away from the diagonal: the smaller β, the faster. The last column of the table measures the decay as the number of off-diagonal tiles to which AP 1e-4 assigns FP16 (their GEMMs take FP16 operands; the tiles are stored in FP32).
 
 | Family | Kernel | Parameters | Matrices | Noise (R: regularization) | κ₁(A) | Off-diagonal tiles in FP16, AP 1e-4 (of 780) |
 |---|---|---|---|---|---|---|
