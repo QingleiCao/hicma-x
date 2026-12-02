@@ -183,6 +183,30 @@ int hicma_parsec_convert_s2d(parsec_context_t *parsec,
                          hicma_parsec_params_t *params_tlr);
 
 /**
+ * @brief Widen the FP32-stored tiles of the dense matrix dcAd to FP64 on the GPU
+ *
+ * The GPU counterpart of hicma_parsec_convert_s2d for one process with GPUs:
+ * each tile is widened on the device and stays there, so nothing is brought
+ * back to the host and nothing is sent again. The tile codes in
+ * params_tlr->decisions are not changed.
+ *
+ * @return 0 on success; 1 if it does not apply (the caller then uses
+ *         hicma_parsec_convert_s2d); -1 if a tile could not be widened
+ */
+int hicma_parsec_convert_s2d_gpu(parsec_context_t *parsec,
+                                 hicma_parsec_data_t *data,
+                                 hicma_parsec_params_t *params_tlr);
+
+/**
+ * @brief Release the GPU copies of the tiles of uplo without bringing them back
+ *
+ * For a matrix that is about to be overwritten on the host. Every host copy
+ * becomes the valid one and every tile gets the size of element_size.
+ * Between taskpools only.
+ */
+int hicma_parsec_forget_gpu_copies(dplasma_enum_t uplo, parsec_tiled_matrix_t *A, size_t element_size);
+
+/**
  * @brief Create a new dense static datatype conversion taskpool
  * 
  * **Supported Conversion Types:**

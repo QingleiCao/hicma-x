@@ -731,6 +731,32 @@ int hicma_gpu_stage_in(parsec_gpu_task_t *gtask, uint32_t flow_mask,
                        parsec_gpu_exec_stream_t *gpu_stream);
 
 /**
+ * @brief Widen an FP32-stored dense tile to FP64 on the GPU
+ *
+ * Allocates an FP64 buffer on the device, converts the FP32 content of the
+ * tile's device copy into it, releases the FP32 buffer and records the new
+ * size of the tile. The caller is a GPU task with the tile as an RW flow; the
+ * FP64 copy on the device becomes the current version of the tile.
+ *
+ * @param[in] descA Matrix descriptor
+ * @param[in] cuda_device GPU device of the task
+ * @param[in] gpu_task GPU task
+ * @param[in] cuda_stream Execution stream of the task
+ * @param[in] copy Data copy of the flow (data_out of the task)
+ * @param[in] T Device pointer of the tile
+ * @param[in] m Row index of the tile
+ * @param[in] n Column index of the tile
+ * @return 0 on success, -1 if no FP64 buffer could be allocated on the device
+ *         (the tile is then unchanged)
+ */
+int hicma_parsec_core_widen_tile_gpu(parsec_tiled_matrix_t *descA,
+                                     parsec_device_cuda_module_t *cuda_device,
+                                     parsec_gpu_task_t *gpu_task,
+                                     parsec_cuda_exec_stream_t *cuda_stream,
+                                     parsec_data_copy_t *copy,
+                                     void *T, int m, int n);
+
+/**
  * @brief GPU implementation of GEMM with dense C, low-rank A, dense B
  * 
  * @param[in] descA Matrix descriptor
