@@ -181,6 +181,8 @@ if(PIR)
         set_tests_properties(ir_fp64_kappa2 PROPERTIES PASS_REGULAR_EXPRESSION
             "IR_kappa2 run= 0 lam_max_A= [0-9.]+e[+-][0-9]+ lam_min_A= [0-9.]+e[+-][0-9]+ kappa2_A= [0-9.]+e\\+0[0-9] ")
     endif()
+    # no factorization: conjugate gradients on D^-1 A D^-1 (kappa about 1e3 here)
+    hicma_add_test(ir_nofactor_cg         1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 8 --ir 3 --ir_nofactor 1 --ir_maxit 50 --gmres_maxit 200)
     hicma_add_test(ir_refused_check       1 ${PIR} ${IRC} --check 1)
     hicma_add_test(ir_refused_admem       1 ${PIR} ${IRC} --adaptive_decision 1 --adaptive_memory 1)
     if(TEST ir_refused_check)
