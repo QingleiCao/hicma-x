@@ -62,6 +62,9 @@ void hicma_parsec_ir_print_help(void)
            "                         its eigenvalues are those of M^-1 A (lines IR_spectrum, IR_ritz; default 0, off)\n"
            "  --ir_kappa2 K          K Lanczos steps for lambda_max of A and of D^-1 A D^-1 and, with an unshifted\n"
            "                         FP64 factor, for their lambda_min (line IR_kappa2; default 0, off)\n"
+           "  --ir_nofactor          1: no factorization. M^-1 v = D^-2 v, D = diag(A)^1/2, so PCG-IR (--ir 3, the only\n"
+           "                         solver allowed) is conjugate gradients on D^-1 A D^-1; the measurements of the\n"
+           "                         factor (--ir_probe, --ir_condest, --ir_lanczos, --ir_kappa2, --ir_dump) are skipped\n"
            "  --ir_dump PREFIX       rank 0 writes PREFIX.run<run>.txt: tile norms, precision maps, norms of the\n"
            "                         factor's tiles and, in the run-time mode, the GEMMs per tile and precision\n"
            "  --ir_xsave FILE        rank 0 writes the first solution (N doubles)\n"
@@ -83,7 +86,7 @@ int hicma_parsec_ir_parse_args(int *argc, char **argv, hicma_parsec_ir_opts_t *o
         {"ir_trials", 0, &opt->trials}, {"ir_probe", 0, &opt->probe}, {"ir_condest", 0, &opt->condest},
         {"ir_stop_slow", 0, &opt->stop_slow}, {"ir_xsave", 2, &opt->xsave}, {"ir_xref", 2, &opt->xref},
         {"ir_lanczos", 0, &opt->lanczos}, {"ir_kappa2", 0, &opt->kappa2}, {"ir_mu", 1, &opt->mu},
-        {"ir_dump", 2, &opt->dump},
+        {"ir_dump", 2, &opt->dump}, {"ir_nofactor", 0, &opt->nofactor},
         {NULL, 0, NULL}
     };
 
@@ -309,7 +312,9 @@ static void ir_llt_solve(hicma_parsec_ir_t *ir, const double *in, double *out)
 static void ir_minv(hicma_parsec_ir_t *ir, const double *in, double *out)
 {
     const int N = ir->N;
-    if( ir->opt.scale ) {
+    if( ir->opt.nofactor ) {             /* M = D^2: diagonal (Jacobi) preconditioner, no factor */
+        for( int i = 0; i < N; i++ ) out[i] = in[i] / (ir->d[i] * ir->d[i]);
+    } else if( ir->opt.scale ) {
         for( int i = 0; i < N; i++ ) ir->tmp[i] = in[i] / ir->d[i];
         ir_llt_solve(ir, ir->tmp, out);
         for( int i = 0; i < N; i++ ) out[i] *= ir->mu / ir->d[i];
@@ -438,6 +443,7 @@ static int ir_memory_noop(parsec_data_collection_t *dc, parsec_device_module_t *
 
 static const char *ir_strategy(const hicma_parsec_params_t *p, double u_eff)
 {
+    if( u_eff < 0.0 ) return "none";     /* --ir_nofactor */
     if( p->adaptive_decision_runtime ) return "RAP";
     if( p->adaptive_decision ) return "AP";
     if( DENSE_MP_GPU_FP8_SP == p->kind_of_cholesky ) return "FP16-MAGMA";
@@ -481,6 +487,8 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
     for( int i = 0; i < opt->nsolvers && NULL == why; i++ )
         if( opt->solvers[i] < 0 || opt->solvers[i] >= IR_NSOLVERS )
             why = "--ir values 0 (one solve), 1 (classic IR), 2 (GMRES-IR) or 3 (PCG-IR)";
+    if( NULL == why && opt->nofactor && (opt->nofactor != 1 || 1 != opt->nsolvers || 3 != opt->solvers[0] || opt->shift > 0.0) )
+        why = "--ir 3 alone and no --ir_shift with --ir_nofactor 1 (its preconditioner is the diagonal of A)";
 #endif
     if( NULL != why ) {
         if( 0 == params->rank ) fprintf(stderr, "Error: iterative refinement needs %s\n", why);
@@ -511,6 +519,14 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
     if( (params->adaptive_decision || params->adaptive_decision_runtime) && DENSE_SP == params->decisions[0]
         && ir->u_eff < EPS_SP )
         ir->u_eff = EPS_SP;
+    /* no factor: nothing is shifted; the negative value marks the strategy "none" */
+    if( ir->opt.nofactor ) {
+        ir->u_eff = -1.0;
+        if( 0 == params->rank && (opt->probe > 0 || opt->condest || opt->lanczos > 0 || opt->kappa2 > 0 || NULL != opt->dump) )
+            printf("IR: --ir_nofactor 1 skips --ir_probe, --ir_condest, --ir_lanczos, --ir_kappa2 and --ir_dump\n");
+        ir->opt.probe = ir->opt.condest = ir->opt.lanczos = ir->opt.kappa2 = 0;
+        free(ir->opt.dump); ir->opt.dump = NULL;
+    }
     /* the map before any factorization: the run-time kinds change it */
     ir->decisions0 = malloc((size_t)params->MT * NT * sizeof(uint16_t));
     memcpy(ir->decisions0, params->decisions, (size_t)params->MT * NT * sizeof(uint16_t));
@@ -600,7 +616,7 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
         printf("IR setup: strategy= %s solver= %s scale= %d u_eff= %.3e ||A||_inf= %.6e ||H||_1= %.6e "
                "maxit= %d gmres_tol= %.1e gmres_maxit= %d trials= %d t_copyA= %.4f\n",
                ir_strategy(params, ir->u_eff), list,
-               opt->scale, ir->u_eff, ir->normA_inf, ir->normH_one, ir_maxit(ir, opt->solvers[0]), opt->gmres_tol,
+               opt->scale, ir->u_eff > 0.0 ? ir->u_eff : 0.0, ir->normA_inf, ir->normH_one, ir_maxit(ir, opt->solvers[0]), opt->gmres_tol,
                ir->opt.gmres_maxit, opt->trials, ir->t_copyA);
     }
     return 0;
@@ -673,6 +689,13 @@ int hicma_parsec_ir_factorize(hicma_parsec_ir_t *ir, starsh_params_t *params_ker
     if( run > 0 ) ir->t_copyA = 0.0;
     ir->t_preproc = ir->t_pre = ir->t_factor = 0.0;
     ir->attempts = 0; ir->factor_fp64 = 0; ir->breakdown = 0;
+
+    if( ir->opt.nofactor ) {             /* dcAd keeps A; the refinement reads its own copy */
+        ir->c = 0.0; ir->mu = 1.0;
+        ir->dp_tiles = ir->sp_tiles = ir->hp_tiles = 0;
+        for( int i = 0; i <= NB_DECISIONS; i++ ) ir->gemms[i] = 0;
+        return 0;
+    }
 
     for( ;; ) {
         if( run > 0 || ir->attempts > 0 ) {
@@ -1248,7 +1271,7 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
 
     ir->t_s2d = 0.0;
     ir->kappaA = ir->kappaH = ir->probe_err = ir->probe_abs = ir->normF2 = NAN;
-    if( !ir->breakdown ) {
+    if( !ir->breakdown && !ir->opt.nofactor ) {
         /* The factor to FP64 in place; then FP64 spans and no stale FP32-sized
          * GPU copies, which DPLASMA's trsm would overrun */
         int nondp = 0;
@@ -1320,7 +1343,7 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
                        ir->gemms[DENSE_DP], ir->gemms[DENSE_SP], ir->gemms[DENSE_HP],
                        ir_status_str[res.status], res.steps, res.gmres_its, ir->n_minv, ir->n_av, res.berr0, res.berr, res.ferr,
                        ir->kappaA, ir->kappaH, ir->probe_err, ir->t_copyA, ir->t_preproc, ir->t_pre, ir->t_factor,
-                       ir->t_s2d, ir->t_solve0, ir->t_refine, total, ir->mu, ir->u_eff, ir->probe_abs, ir->normF2);
+                       ir->t_s2d, ir->t_solve0, ir->t_refine, total, ir->mu, ir->u_eff > 0.0 ? ir->u_eff : 0.0, ir->probe_abs, ir->normF2);
                 printf("result_accuracy= %.6e\n", res.berr);
                 fflush(stdout);
             }
