@@ -21,11 +21,12 @@ supports kinds 5, 9 and 10 in the dense layout, and refuses `--check`,
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--ir` | 1 | 0: one solve, no refinement; 1: classic IR; 2: GMRES-IR |
-| `--ir_maxit` | 30 (classic), 10 (GMRES-IR) | refinement iterations |
-| `--gmres_tol` | 1e-4 | GMRES stopping test: ‖M⁻¹(r−Ad)‖₂ ≤ tol·‖M⁻¹r‖₂ |
-| `--gmres_maxit` | min(N, 500) | GMRES iterations per refinement step (no restart) |
+| `--ir` | 1 | 0: one solve, no refinement; 1: classic IR; 2: GMRES-IR; 3: PCG-IR. A comma list (`--ir 1,2,3`) runs every listed solver on each right-hand side with the same factor |
+| `--ir_maxit` | 30 (classic), 10 (GMRES-IR, PCG-IR) | refinement iterations |
+| `--gmres_tol` | 1e-4 | stopping test of the inner solver. GMRES: ‖M⁻¹(r−Ad)‖₂ ≤ tol·‖M⁻¹r‖₂. PCG: (rₖᵀM⁻¹rₖ)^½ ≤ tol·(r₀ᵀM⁻¹r₀)^½ |
+| `--gmres_maxit` | min(N, 500) | inner (GMRES or PCG) iterations per refinement step (no restart) |
 | `--ir_scale` | 1 | factorize F = μ(D⁻¹AD⁻¹ + c·u·I), D = diag(A)^½, μ = 0.1·65504/(1+c·u); 0: F = A + c·u·diag(A) |
+| `--ir_mu` | 0 | X > 0: μ = X/(1+c·u) instead of 0.1·65504/(1+c·u) |
 | `--ir_shift` | 0 | the c of the shift; u is the unit roundoff of the factor (see below) |
 | `--ir_shift_retry` | 0 | 1: on a POTRF breakdown, refactorize with c = 2, 8, 32, … (at most 8 factorizations) |
 | `--ir_seed` | 3872 | seed of the right-hand side |
@@ -34,6 +35,9 @@ supports kinds 5, 9 and 10 in the dense layout, and refuses `--check`,
 | `--ir_probe` | 0 | power iterations estimating ‖F − L̂L̂ᵀ‖₂/‖F‖₂ |
 | `--ir_condest` | 0 | 1: Hager–Higham estimates ‖A‖₁‖M⁻¹‖₁ and ‖H‖₁‖DM⁻¹D‖₁ (H = D⁻¹AD⁻¹): κ₁(A) and κ₁(H) for an FP64 factor |
 | `--ir_stop_slow` | 0 | 1: stop once the contraction is ≥ 0.5 for two iterations (timing runs) |
+| `--ir_lanczos` | 0 | K > 0: K Lanczos steps (full reorthogonalization) on L̂⁻¹F₀L̂⁻ᵀ, with F₀ the factored matrix without its shift. Its eigenvalues are those of M⁻¹A. Prints `IR_spectrum` (smallest and largest Ritz value, `dev1` = max abs(θ−1), and their relative change since half of the steps) and `IR_ritz` (all Ritz values) |
+| `--ir_kappa2` | 0 | K > 0: K Lanczos steps for λ_max of A and of H = D⁻¹AD⁻¹ and, with an unshifted FP64 factor, for λ_min through the factor. Prints `IR_kappa2` |
+| `--ir_dump PREFIX` | | rank 0 writes `PREFIX.run<run>.txt`: the tile norms the decisions saw, the precision map before and after the factorization, the Frobenius norms of the factor's tiles and, for RAP, the GEMMs per tile and precision with the sums of ‖L_ik‖_F‖L_jk‖_F |
 | `--ir_xsave FILE`, `--ir_xref FILE` | | write the first solution / read a reference for the forward error of `--ir_rhs 1` |
 
 The unit roundoff u of the shift is chosen per factor:
@@ -59,18 +63,22 @@ Precision of each strategy's operations:
   - Off-diagonal tiles: TRSM in FP32 and GEMMs in the precision of the map. FP16 GEMMs take FP16 inputs and accumulate in FP32 on tensor cores.
 - **FP16-MAGMA** runs on kind 9. Its diagonal POTRF and SYRK are FP32, as in MAGMA's `dshposv` (Abdelfattah, Tomov, Dongarra, ICCS 2020).
 
-Every run prints one line per right-hand side:
+Every run prints one line per right-hand side and solver:
 
 ```
 IR_summary run= trial= N= NB= kind= strategy= solver= eps= scale= c= attempts=
   tiles_dp= tiles_sp= tiles_hp= gemm_dp= gemm_sp= gemm_hp= status= steps= gmres_its=
   minv= av= berr0= berr= ferr= kappaA= kappaH= probe= t_copyA= t_preproc= t_pre=
-  t_factor= t_s2d= t_solve0= t_refine= t_total=
+  t_factor= t_s2d= t_solve0= t_refine= t_total= mu= u_eff= probe_abs= normF2=
 ```
 
 Field notes:
 - **GEMM counts** are -1 unless `--verbose 2` or higher.
-- **`minv` and `av`** count the applications of M⁻¹ and of A. They are the cost of the refinement, comparable between classic IR and GMRES-IR.
+- **`minv` and `av`** count the applications of M⁻¹ and of A. They are the cost of the refinement, comparable between classic IR, GMRES-IR and PCG-IR.
+- **`gmres_its`** counts the inner iterations, GMRES or PCG.
+- **`t_solve0`, `t_refine` and `t_total`** belong to the solver of the line. The measurements (`--ir_probe`, `--ir_condest`, `--ir_lanczos`, `--ir_kappa2`, `--ir_dump`) are in none of the times.
+- **`probe_abs` and `normF2`** are the two estimates behind `probe`: ‖F − L̂L̂ᵀ‖₂ and ‖F‖₂, for the factored matrix F with its shift.
+- **`IR step` lines** end with `solver=` and `trial=`.
 - **`berr`** is ‖b − Ax‖∞/(‖A‖∞‖x‖∞ + ‖b‖∞), and **`ferr`** is ‖x − x_true‖∞/‖x_true‖∞.
 
 `scripts/ir_sweep.sh <build> <out dir> <cases file> [launcher]` runs a list of cases and writes their summary lines to `ir_results.tsv`.

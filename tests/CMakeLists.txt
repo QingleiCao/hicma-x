@@ -177,6 +177,21 @@ if(PIR)
     hicma_add_test(ir_fp32_np2            2 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 2)
     # two runs and a shifted factorization: the restore of A between runs
     hicma_add_test(ir_fp32_nruns_shift    1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 1 --nruns 2 --ir_shift 1)
+    # PCG-IR; the three solvers on each right-hand side of one factorization
+    hicma_add_test(ir_fp32_pcg            1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 3)
+    hicma_add_test(ir_adaptive_solvers    1 ${PIR} ${IRC} --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 1,2,3 --ir_trials 2
+                   --ir_probe 4 --ir_dump ${CMAKE_CURRENT_BINARY_DIR}/ir_adaptive_solvers)
+    # Measurements of the factor as a preconditioner. With an FP64 factor
+    # L^-1 A L^-T is the identity: every Ritz value within 1e-8 of 1 (dev1);
+    # and Lanczos gives lambda_max and, through the factor, lambda_min of A
+    hicma_add_test(ir_fp64_lanczos        1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 8 --ir 1 --ir_scale 0 --ir_lanczos 20)
+    hicma_add_test(ir_fp64_kappa2         1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 8 --ir 1 --ir_scale 0 --ir_kappa2 30)
+    if(TEST ir_fp64_lanczos)
+        set_tests_properties(ir_fp64_lanczos PROPERTIES PASS_REGULAR_EXPRESSION
+            "IR_spectrum run= 0 k= [0-9]+ ritz_min= [^ ]+ ritz_max= [^ ]+ dev1= (0\\.000e\\+00|[0-9.]+e-(0[89]|[1-9][0-9]))")
+        set_tests_properties(ir_fp64_kappa2 PROPERTIES PASS_REGULAR_EXPRESSION
+            "IR_kappa2 run= 0 lam_max_A= [0-9.]+e[+-][0-9]+ lam_min_A= [0-9.]+e[+-][0-9]+ kappa2_A= [0-9.]+e\\+0[0-9] ")
+    endif()
     hicma_add_test(ir_refused_check       1 ${PIR} ${IRC} --check 1)
     hicma_add_test(ir_refused_admem       1 ${PIR} ${IRC} --adaptive_decision 1 --adaptive_memory 1)
     if(TEST ir_refused_check)
@@ -269,6 +284,14 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
         # two runs: the FP16 factor is converted and its GPU copies dropped, then A is restored
         hicma_add_test(gpu_ir_adaptive_nruns 1 ${PIR} ${IRG} --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 2 --nruns 2 ${HP_VARIANT})
         hicma_add_test(gpu_ir_runtime_nruns  1 ${PIR} ${IRG} --adaptive_decision_runtime 1 --fixedacc 1e-4 --ir 1 --nruns 2)
+        # the three solvers, the spectrum of the preconditioned matrix and the per-tile record of the run-time GEMMs
+        hicma_add_test(gpu_ir_runtime_solvers 1 ${PIR} ${IRG} --adaptive_decision_runtime 1 --adaptive_decision 1 --fixedacc 1e-4 --ir 1,2,3
+                       --ir_lanczos 20 --ir_dump ${CMAKE_CURRENT_BINARY_DIR}/gpu_ir_runtime_solvers)
+        hicma_add_test(gpu_ir_fp64_lanczos   1 ${PIR} ${IRG} --kind_of_cholesky 5 --band_dense_dp 8 --ir 1 --ir_scale 0 --ir_lanczos 20 --ir_kappa2 30)
+        if(TEST gpu_ir_fp64_lanczos)
+            set_tests_properties(gpu_ir_fp64_lanczos PROPERTIES PASS_REGULAR_EXPRESSION
+                "IR_spectrum run= 0 k= [0-9]+ ritz_min= [^ ]+ ritz_max= [^ ]+ dev1= (0\\.000e\\+00|[0-9.]+e-(0[89]|[1-9][0-9]))")
+        endif()
     endif()
     hicma_add_test(gpu_trmm_adaptive     1 ${T} --N 2000 --K 1500 --NB 256 --gpus 1 --check 1 --adaptive_decision 1 --fixedacc 1e-4)
     if(HICMA_PARSEC_HAVE_CUDA)
