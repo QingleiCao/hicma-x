@@ -37,6 +37,7 @@ supports kinds 5, 9 and 10 in the dense layout, and refuses `--check`,
 | `--ir_stop_slow` | 0 | 1: stop once the contraction is ≥ 0.5 for two iterations (timing runs) |
 | `--ir_lanczos` | 0 | K > 0: K Lanczos steps (full reorthogonalization) on L̂⁻¹F₀L̂⁻ᵀ, with F₀ the factored matrix without its shift. Its eigenvalues are those of M⁻¹A. Prints `IR_spectrum` (smallest and largest Ritz value, `dev1` = max abs(θ−1), and their relative change since half of the steps) and `IR_ritz` (all Ritz values) |
 | `--ir_kappa2` | 0 | K > 0: K Lanczos steps for λ_max of A and of H = D⁻¹AD⁻¹ and, with an unshifted FP64 factor, for λ_min through the factor. Prints `IR_kappa2` |
+| `--ir_nofactor` | 0 | 1: no factorization. M⁻¹v = D⁻²v, so PCG-IR (`--ir 3`, the only solver allowed) is conjugate gradients on D⁻¹AD⁻¹ in FP64. `IR_summary` then has `strategy= none`, zero tiles, GEMMs and factorization time; the measurements of the factor are skipped |
 | `--ir_dump PREFIX` | | rank 0 writes `PREFIX.run<run>.txt`: the tile norms the decisions saw, the precision map before and after the factorization, the Frobenius norms of the factor's tiles and, for RAP, the GEMMs per tile and precision with the sums of ‖L_ik‖_F‖L_jk‖_F |
 | `--ir_xsave FILE`, `--ir_xref FILE` | | write the first solution / read a reference for the forward error of `--ir_rhs 1` |
 
