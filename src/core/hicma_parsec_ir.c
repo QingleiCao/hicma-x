@@ -17,7 +17,12 @@
 
 #include "hicma_parsec_ir.h"
 #include <cblas.h>
+#include <lapacke.h>
 #include <float.h>
+
+/* Read by the run-time decision GEMM (hicma_parsec_core.c); NULL unless
+ * testing_potrf_ir --ir_dump records a factorization */
+hicma_parsec_ir_gemm_rec_t *hicma_parsec_ir_gemm_rec = NULL;
 
 #define IR_UD         1.1102230246251565e-16  /* LAPACK dlamch('E') = 2^-53 */
 #define IR_XMAX       65504.0                 /* largest finite FP16 number */
@@ -26,6 +31,8 @@
 
 enum { IR_CONVERGED = 0, IR_STAGNATED, IR_SLOW, IR_DIVERGED, IR_MAXIT, IR_BREAKDOWN };
 static const char *ir_status_str[] = { "converged", "stagnated", "slow", "diverged", "maxit", "breakdown" };
+static const char *ir_solver_str[] = { "none", "ir", "gmres-ir", "pcg-ir" };
+#define IR_NSOLVERS 4
 
 static double ir_now(void) { MPI_Barrier(MPI_COMM_WORLD); return MPI_Wtime(); }
 
@@ -36,11 +43,13 @@ static double ir_now(void) { MPI_Barrier(MPI_COMM_WORLD); return MPI_Wtime(); }
 void hicma_parsec_ir_print_help(void)
 {
     printf("Iterative refinement options (testing_potrf_ir):\n"
-           "  --ir                   0: one solve, no refinement; 1: classic IR (default); 2: GMRES-IR\n"
-           "  --ir_maxit             refinement steps (default 30 classic, 10 GMRES-IR)\n"
-           "  --gmres_tol            GMRES relative preconditioned residual (default 1e-4)\n"
-           "  --gmres_maxit          GMRES iterations per refinement step (default min(N, 500))\n"
+           "  --ir                   0: one solve, no refinement; 1: classic IR (default); 2: GMRES-IR; 3: PCG-IR;\n"
+           "                         a comma list (1,2,3) runs every listed solver on each right-hand side\n"
+           "  --ir_maxit             refinement steps (default 30 classic, 10 GMRES-IR and PCG-IR)\n"
+           "  --gmres_tol            relative preconditioned residual of the inner GMRES or PCG (default 1e-4)\n"
+           "  --gmres_maxit          inner (GMRES or PCG) iterations per refinement step (default min(N, 500))\n"
            "  --ir_scale             1: factorize mu*D^-1 A D^-1, D = diag(A)^1/2, mu = 0.1*65504/(1+c*u) (default); 0: A\n"
+           "  --ir_mu                X > 0: mu = X/(1+c*u) instead (default 0: the rule above)\n"
            "  --ir_shift             c of the diagonal shift c*u (u: unit roundoff of the factor; default 0)\n"
            "  --ir_shift_retry       1: on breakdown refactorize with c = 2, 8, 32, ... (at most %d factorizations)\n"
            "  --ir_seed              seed of the right-hand sides (default 3872)\n"
@@ -49,6 +58,12 @@ void hicma_parsec_ir_print_help(void)
            "  --ir_probe             power iterations estimating ||F-LL^T||_2/||F||_2 of the factored F (default 0, off)\n"
            "  --ir_condest           1: estimate kappa_1(A) and kappa_1(D^-1 A D^-1)\n"
            "  --ir_stop_slow         1: stop when the contraction stays >= 0.5 for two steps (timing runs)\n"
+           "  --ir_lanczos K         K Lanczos steps on L^-1 F0 L^-T (F0: the factored matrix without its shift);\n"
+           "                         its eigenvalues are those of M^-1 A (lines IR_spectrum, IR_ritz; default 0, off)\n"
+           "  --ir_kappa2 K          K Lanczos steps for lambda_max of A and of D^-1 A D^-1 and, with an unshifted\n"
+           "                         FP64 factor, for their lambda_min (line IR_kappa2; default 0, off)\n"
+           "  --ir_dump PREFIX       rank 0 writes PREFIX.run<run>.txt: tile norms, precision maps, norms of the\n"
+           "                         factor's tiles and, in the run-time mode, the GEMMs per tile and precision\n"
            "  --ir_xsave FILE        rank 0 writes the first solution (N doubles)\n"
            "  --ir_xref FILE         reference solution for the forward error with --ir_rhs 1\n\n",
            IR_MAX_TRIES);
@@ -59,13 +74,16 @@ int hicma_parsec_ir_parse_args(int *argc, char **argv, hicma_parsec_ir_opts_t *o
     memset(opt, 0, sizeof(*opt));
     opt->solver = 1; opt->maxit = -1; opt->gmres_tol = 1e-4; opt->gmres_maxit = -1;
     opt->scale = 1; opt->seed = 3872; opt->trials = 1;
+    opt->solvers[0] = 1; opt->nsolvers = 1;
 
-    struct { const char *name; int type; void *target; } tab[] = {   /* type 0 int, 1 double, 2 string */
-        {"ir", 0, &opt->solver}, {"ir_maxit", 0, &opt->maxit}, {"gmres_tol", 1, &opt->gmres_tol},
+    struct { const char *name; int type; void *target; } tab[] = {   /* type 0 int, 1 double, 2 string, 3 solver list */
+        {"ir", 3, NULL}, {"ir_maxit", 0, &opt->maxit}, {"gmres_tol", 1, &opt->gmres_tol},
         {"gmres_maxit", 0, &opt->gmres_maxit}, {"ir_scale", 0, &opt->scale}, {"ir_shift", 1, &opt->shift},
         {"ir_shift_retry", 0, &opt->shift_retry}, {"ir_seed", 0, &opt->seed}, {"ir_rhs", 0, &opt->rhs},
         {"ir_trials", 0, &opt->trials}, {"ir_probe", 0, &opt->probe}, {"ir_condest", 0, &opt->condest},
         {"ir_stop_slow", 0, &opt->stop_slow}, {"ir_xsave", 2, &opt->xsave}, {"ir_xref", 2, &opt->xref},
+        {"ir_lanczos", 0, &opt->lanczos}, {"ir_kappa2", 0, &opt->kappa2}, {"ir_mu", 1, &opt->mu},
+        {"ir_dump", 2, &opt->dump},
         {NULL, 0, NULL}
     };
 
@@ -94,6 +112,22 @@ int hicma_parsec_ir_parse_args(int *argc, char **argv, hicma_parsec_ir_opts_t *o
             return -1;
         }
         char *end = NULL;
+        if( 3 == tab[found].type ) {               /* --ir a,b,...: -1 marks a malformed entry, refused at init */
+            const char *q = value;
+            opt->nsolvers = 0;
+            for( ;; ) {
+                long v = strtol(q, &end, 10);
+                if( end == q || opt->nsolvers >= HICMA_IR_MAX_SOLVERS || ('\0' != *end && ',' != *end) ) {
+                    fprintf(stderr, "Error: invalid value '%s' for option '--ir'\n", value);
+                    return -1;
+                }
+                opt->solvers[opt->nsolvers++] = (int)v;
+                if( '\0' == *end ) break;
+                q = end + 1;
+            }
+            opt->solver = opt->solvers[0];
+            continue;
+        }
         if( 0 == tab[found].type )      *(int *)tab[found].target = (int)strtol(value, &end, 10);
         else if( 1 == tab[found].type ) *(double *)tab[found].target = strtod(value, &end);
         else                            { *(char **)tab[found].target = strdup(value); continue; }
@@ -285,6 +319,43 @@ static void ir_minv(hicma_parsec_ir_t *ir, const double *in, double *out)
     ir->n_minv++;
 }
 
+/* L^-1 v (trans = 0) or L^-T v (trans = 1) with the FP64 factor in dcAd */
+static void ir_l_solve(hicma_parsec_ir_t *ir, int trans, const double *in, double *out)
+{
+    ir_to_gpu_vec(ir, in);
+    dplasma_dtrsm(ir->parsec, dplasmaLeft, dplasmaLower, trans ? dplasmaTrans : dplasmaNoTrans, dplasmaNonUnit, 1.0,
+                  (parsec_tiled_matrix_t *)&ir->data->dcAd, (parsec_tiled_matrix_t *)&ir->dcR);
+    ir_from_gpu_vec(ir, out);
+}
+
+/* S v = L^-1 F0 L^-T v, with F0 the factored matrix without its shift:
+ * mu*D^-1 A D^-1 when scaled, A otherwise. S is symmetric and similar to
+ * M^-1 A for the preconditioner M of ir_minv */
+static void ir_op_s(hicma_parsec_ir_t *ir, const double *in, double *out)
+{
+    const int N = ir->N;
+    ir_l_solve(ir, 1, in, ir->s1);
+    if( ir->opt.scale ) {
+        for( int i = 0; i < N; i++ ) ir->tmp[i] = ir->s1[i] / ir->d[i];
+        ir_av(ir, ir->tmp, ir->s2);
+        for( int i = 0; i < N; i++ ) ir->s2[i] *= ir->mu / ir->d[i];
+    } else {
+        ir_av(ir, ir->s1, ir->s2);
+    }
+    ir_l_solve(ir, 0, ir->s2, out);
+}
+
+static void ir_op_a(hicma_parsec_ir_t *ir, const double *in, double *out) { ir_av(ir, in, out); }
+
+/* H v = D^-1 A D^-1 v */
+static void ir_op_h(hicma_parsec_ir_t *ir, const double *in, double *out)
+{
+    const int N = ir->N;
+    for( int i = 0; i < N; i++ ) ir->tmp[i] = in[i] / ir->d[i];
+    ir_av(ir, ir->tmp, out);
+    for( int i = 0; i < N; i++ ) out[i] /= ir->d[i];
+}
+
 /* ------------------------------------------------------------------------ */
 /* Per-tile operators (parsec_apply: every local tile, on the PaRSEC cores) */
 /* ------------------------------------------------------------------------ */
@@ -374,6 +445,13 @@ static const char *ir_strategy(const hicma_parsec_params_t *p, double u_eff)
     return u_eff > 1e-6 ? "FP16" : "FP32";
 }
 
+/* Refinement steps of a solver: --ir_maxit, or 30 for classic IR and 10 for
+ * the Krylov-based ones */
+static int ir_maxit(const hicma_parsec_ir_t *ir, int solver)
+{
+    return ir->opt.maxit >= 0 ? ir->opt.maxit : (solver >= 2 ? 10 : 30);
+}
+
 int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
                          hicma_parsec_params_t *params, hicma_parsec_ir_opts_t *opt,
                          hicma_parsec_ir_t *ir)
@@ -396,16 +474,22 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
         why = "--kind_of_cholesky 5, 9 or 10";
     else if( params->check )
         why = "no --check (the refinement measures the factor itself, see --ir_probe)";
-    else if( opt->solver < 0 || opt->solver > 2 || opt->trials < 1 || opt->scale < 0 || opt->scale > 1
-             || opt->rhs < 0 || opt->rhs > 1 || opt->gmres_tol <= 0.0 || opt->shift < 0.0 )
-        why = "valid --ir, --ir_trials, --ir_scale, --ir_rhs, --gmres_tol and --ir_shift values";
+    else if( opt->trials < 1 || opt->scale < 0 || opt->scale > 1 || opt->nsolvers < 1
+             || opt->rhs < 0 || opt->rhs > 1 || opt->gmres_tol <= 0.0 || opt->shift < 0.0
+             || opt->lanczos < 0 || opt->kappa2 < 0 || opt->mu < 0.0 )
+        why = "valid --ir, --ir_trials, --ir_scale, --ir_rhs, --gmres_tol, --ir_shift, --ir_lanczos, --ir_kappa2 and --ir_mu values";
+    for( int i = 0; i < opt->nsolvers && NULL == why; i++ )
+        if( opt->solvers[i] < 0 || opt->solvers[i] >= IR_NSOLVERS )
+            why = "--ir values 0 (one solve), 1 (classic IR), 2 (GMRES-IR) or 3 (PCG-IR)";
 #endif
     if( NULL != why ) {
         if( 0 == params->rank ) fprintf(stderr, "Error: iterative refinement needs %s\n", why);
         exit(1);
     }
-    if( ir->opt.maxit < 0 ) ir->opt.maxit = (2 == opt->solver) ? 10 : 30;
+    /* --ir_maxit stays -1 when not given: the default depends on the solver (ir_maxit) */
     if( ir->opt.gmres_maxit <= 0 ) ir->opt.gmres_maxit = N < 500 ? N : 500;
+    if( ir->opt.lanczos > N ) ir->opt.lanczos = N;
+    if( ir->opt.kappa2 > N ) ir->opt.kappa2 = N;
 
     /* Unit roundoff the shift is scaled with (Higham & Pranesh: c*u of the
      * factorization): epsilon for the adaptive kinds, else the lowest
@@ -441,6 +525,14 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
     ir->r = malloc(vbytes); ir->dv = malloc(vbytes); ir->w = malloc(vbytes); ir->tmp = malloc(vbytes);
     ir->avbuf = malloc((size_t)ir->nthreads * vbytes);
     ir->avtmp = malloc(vbytes);
+    ir->s1 = malloc(vbytes); ir->s2 = malloc(vbytes);
+    ir->normF = malloc((size_t)NT * NT * sizeof(double));
+    ir->decisions_pre = malloc((size_t)params->MT * NT * sizeof(uint16_t));
+    if( NULL != ir->opt.dump && params->adaptive_decision_runtime )
+        for( int i = 0; i < 4; i++ ) {
+            ir->rec.count[i] = calloc((size_t)params->MT * NT, sizeof(long));
+            ir->rec.sum[i] = calloc((size_t)params->MT * NT, sizeof(double));
+        }
     ir->av_gpu = 1 == params->nodes && params->gpus > 0;
     if( params->nodes > 1 && 0 == params->rank )
         fprintf(stderr, "Warning: with several processes every M^-1 v (dplasma_dpotrs) moves tiles of the factor "
@@ -499,12 +591,18 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
     ir->normH_one = ir_norm_inf(N, args.colH);
     free(args.colA);
 
-    if( 0 == ir->rank )
+    if( 0 == ir->rank ) {
+        char list[16 * HICMA_IR_MAX_SOLVERS] = "";
+        for( int i = 0; i < opt->nsolvers; i++ ) {
+            if( i > 0 ) strcat(list, ",");
+            strcat(list, ir_solver_str[opt->solvers[i]]);
+        }
         printf("IR setup: strategy= %s solver= %s scale= %d u_eff= %.3e ||A||_inf= %.6e ||H||_1= %.6e "
                "maxit= %d gmres_tol= %.1e gmres_maxit= %d trials= %d t_copyA= %.4f\n",
-               ir_strategy(params, ir->u_eff), 0 == opt->solver ? "none" : (1 == opt->solver ? "ir" : "gmres-ir"),
-               opt->scale, ir->u_eff, ir->normA_inf, ir->normH_one, ir->opt.maxit, opt->gmres_tol,
+               ir_strategy(params, ir->u_eff), list,
+               opt->scale, ir->u_eff, ir->normA_inf, ir->normH_one, ir_maxit(ir, opt->solvers[0]), opt->gmres_tol,
                ir->opt.gmres_maxit, opt->trials, ir->t_copyA);
+    }
     return 0;
 }
 
@@ -533,7 +631,7 @@ static void ir_preprocess(hicma_parsec_ir_t *ir, int first)
     const int NT = ir->NT;
     static int norms_changed = 0;
 
-    ir->mu = ir->opt.scale ? IR_THETA * IR_XMAX / (1.0 + ir->c * ir->u_eff) : 1.0;
+    ir->mu = ir->opt.scale ? (ir->opt.mu > 0.0 ? ir->opt.mu : IR_THETA * IR_XMAX) / (1.0 + ir->c * ir->u_eff) : 1.0;
     if( !ir->opt.scale && 0.0 == ir->c && !norms_changed ) return;
 
     ir_op_args_t args = { .ir = ir, .mu = ir->mu, .cu = ir->c * ir->u_eff, .scale = ir->opt.scale };
@@ -583,7 +681,19 @@ int hicma_parsec_ir_factorize(hicma_parsec_ir_t *ir, starsh_params_t *params_ker
         ir->c = c;
         memcpy(p->decisions, ir->decisions0, (size_t)p->MT * NT * sizeof(uint16_t));
         t = ir_now(); ir_preprocess(ir, 0 == ir->attempts); ir->t_preproc += ir_now() - t;
+        /* --ir_dump: the tile norms the decisions see (the run-time mode may
+         * overwrite them) */
+        memcpy(ir->normF, p->norm_tile, (size_t)NT * NT * sizeof(double));
+        ir->normF_global = p->norm_global;
         t = ir_now(); hicma_parsec_matrix_pre_analysis(ir->parsec, ir->data, p, params_kernel, analysis); ir->t_pre += ir_now() - t;
+        memcpy(ir->decisions_pre, p->decisions, (size_t)p->MT * NT * sizeof(uint16_t));
+        if( NULL != ir->rec.count[0] ) {
+            for( int i = 0; i < 4; i++ ) {
+                memset(ir->rec.count[i], 0, (size_t)p->MT * NT * sizeof(long));
+                memset(ir->rec.sum[i], 0, (size_t)p->MT * NT * sizeof(double));
+            }
+            hicma_parsec_ir_gemm_rec = &ir->rec;
+        }
 
         if( p->adaptive_decision_runtime ) {
             memset(p->decisions_gemm_first, 0, (size_t)p->MT * p->NT * sizeof(uint16_t));
@@ -593,6 +703,7 @@ int hicma_parsec_ir_factorize(hicma_parsec_ir_t *ir, starsh_params_t *params_ker
         if( p->gpus > 0 && NULL != p->info_gpu ) memset(p->info_gpu, 0, NT * sizeof(int));
 
         t = ir_now(); hicma_parsec_potrf(ir->parsec, ir->data, p, analysis); ir->t_factor += ir_now() - t;
+        hicma_parsec_ir_gemm_rec = NULL;
         ir->attempts++;
         if( 0 == p->info ) break;
         if( !ir->opt.shift_retry || ir->attempts >= IR_MAX_TRIES || 0.0 == ir->u_eff ) {
@@ -716,7 +827,217 @@ static double ir_probe_factor(hicma_parsec_ir_t *ir, int iters)
         if( 0 == pass ) nE = lambda; else nF = lambda;
     }
     free(v); free(fv); free(lv);
+    ir->probe_abs = nE; ir->normF2 = nF;
     return nF > 0.0 ? nE / nF : NAN;
+}
+
+/* K steps of symmetric Lanczos with full reorthogonalization (two
+ * Gram-Schmidt passes against every earlier vector) on the symmetric operator
+ * op, from a fixed pseudo-random start vector. It stops early when the next
+ * vector vanishes (an invariant subspace). ritz gets the Ritz values in
+ * ascending order; half[0] and half[1] the smallest and largest Ritz value of
+ * the first half of the steps, which shows how far the extremes still move.
+ * Returns the number of steps, 0 on a non-finite value. */
+typedef void (*ir_op_t)(hicma_parsec_ir_t *, const double *, double *);
+
+static int ir_lanczos(hicma_parsec_ir_t *ir, ir_op_t op, int K, double *ritz, double *half)
+{
+    const int N = ir->N;
+    half[0] = half[1] = NAN;
+    if( K < 1 ) return 0;
+    double *V = malloc((size_t)N * (K + 1) * sizeof(double));
+    double *al = malloc(4 * (size_t)K * sizeof(double));
+    if( NULL == V || NULL == al ) { fprintf(stderr, "Error: no memory for %d Lanczos vectors of %d\n", K + 1, N); exit(1); }
+    double *be = al + K, *h = be + K, *h2 = h + K;
+    unsigned long s = 987654321UL;
+    for( int i = 0; i < N; i++ ) { s = s * 6364136223846793005UL + 1442695040888963407UL; V[i] = (double)(s >> 11) / 9007199254740992.0 - 0.5; }
+    cblas_dscal(N, 1.0 / cblas_dnrm2(N, V, 1), V, 1);
+    int kused = 0;
+    double scale = 0.0;
+    for( int k = 0; k < K; k++ ) {
+        double *w = V + (size_t)(k + 1) * N;
+        op(ir, V + (size_t)k * N, w);
+        cblas_dgemv(CblasColMajor, CblasTrans, N, k + 1, 1.0, V, N, w, 1, 0.0, h, 1);
+        cblas_dgemv(CblasColMajor, CblasNoTrans, N, k + 1, -1.0, V, N, h, 1, 1.0, w, 1);
+        cblas_dgemv(CblasColMajor, CblasTrans, N, k + 1, 1.0, V, N, w, 1, 0.0, h2, 1);
+        cblas_dgemv(CblasColMajor, CblasNoTrans, N, k + 1, -1.0, V, N, h2, 1, 1.0, w, 1);
+        al[k] = h[k] + h2[k];
+        be[k] = cblas_dnrm2(N, w, 1);
+        if( !isfinite(al[k]) || !isfinite(be[k]) ) { kused = 0; break; }
+        kused = k + 1;
+        if( fabs(al[k]) > scale ) scale = fabs(al[k]);
+        if( be[k] > scale ) scale = be[k];
+        if( be[k] <= 100.0 * DBL_EPSILON * scale ) break;
+        cblas_dscal(N, 1.0 / be[k], w, 1);
+    }
+    if( kused > 0 ) {
+        int m = (kused + 1) / 2;
+        memcpy(h, al, m * sizeof(double)); memcpy(h2, be, m * sizeof(double));
+        if( 0 == LAPACKE_dsterf(m, h, h2) ) { half[0] = h[0]; half[1] = h[m - 1]; }
+        memcpy(ritz, al, kused * sizeof(double)); memcpy(h2, be, kused * sizeof(double));
+        if( 0 != LAPACKE_dsterf(kused, ritz, h2) ) kused = 0;
+    }
+    free(V); free(al);
+    return kused;
+}
+
+/* Extreme Ritz value of op (largest: top = 1) after K Lanczos steps; *k the
+ * steps taken and *chg the relative change since half of them */
+static double ir_lanczos_extreme(hicma_parsec_ir_t *ir, ir_op_t op, int K, int top, int *k, double *chg)
+{
+    double *ritz = malloc((size_t)K * sizeof(double)), half[2], val = NAN;
+    *chg = NAN;
+    *k = ir_lanczos(ir, op, K, ritz, half);
+    if( *k > 0 ) {
+        val = top ? ritz[*k - 1] : ritz[0];
+        *chg = fabs(val - half[top ? 1 : 0]) / fabs(val);
+    }
+    free(ritz);
+    return val;
+}
+
+/* --ir_lanczos: Ritz values of S = L^-1 F0 L^-T, the eigenvalues of M^-1 A */
+static void ir_spectrum(hicma_parsec_ir_t *ir, int run)
+{
+    const int K = ir->opt.lanczos;
+    double *ritz = malloc((size_t)K * sizeof(double)), half[2];
+    int k = ir_lanczos(ir, ir_op_s, K, ritz, half);
+    if( 0 == ir->rank ) {
+        if( k > 0 ) {
+            double dev = 0.0;
+            for( int i = 0; i < k; i++ ) if( fabs(ritz[i] - 1.0) > dev ) dev = fabs(ritz[i] - 1.0);
+            printf("IR_spectrum run= %d k= %d ritz_min= %.10e ritz_max= %.10e dev1= %.3e chg_min= %.3e chg_max= %.3e\n",
+                   run, k, ritz[0], ritz[k - 1], dev, fabs(ritz[0] - half[0]) / fabs(ritz[0]),
+                   fabs(ritz[k - 1] - half[1]) / fabs(ritz[k - 1]));
+            printf("IR_ritz run= %d k= %d", run, k);
+            for( int i = 0; i < k; i++ ) printf(" %.10e", ritz[i]);
+            printf("\n");
+        } else {
+            printf("IR_spectrum run= %d k= 0 ritz_min= nan ritz_max= nan dev1= nan chg_min= nan chg_max= nan\n", run);
+        }
+        fflush(stdout);
+    }
+    free(ritz);
+}
+
+/* --ir_kappa2: lambda_max of A and of H = D^-1 A D^-1 by Lanczos and, when the
+ * factor is an unshifted FP64 one (then ir_minv is A^-1 to FP64 accuracy),
+ * lambda_min as the reciprocal of the largest Ritz value of the inverse */
+static void ir_kappa2(hicma_parsec_ir_t *ir, int run)
+{
+    const int K = ir->opt.kappa2;
+    int k[4] = {0, 0, 0, 0};
+    double chg[4] = {NAN, NAN, NAN, NAN}, lminA = NAN, lminH = NAN;
+    double lmaxA = ir_lanczos_extreme(ir, ir_op_a, K, 1, &k[0], &chg[0]);
+    double lmaxH = ir_lanczos_extreme(ir, ir_op_h, K, 1, &k[2], &chg[2]);
+    if( 0.0 == ir->u_eff && 0.0 == ir->c ) {
+        lminA = 1.0 / ir_lanczos_extreme(ir, ir_op_ainv, K, 1, &k[1], &chg[1]);
+        lminH = 1.0 / ir_lanczos_extreme(ir, ir_op_hinv, K, 1, &k[3], &chg[3]);
+    }
+    if( 0 == ir->rank ) {
+        printf("IR_kappa2 run= %d lam_max_A= %.10e lam_min_A= %.10e kappa2_A= %.6e lam_max_H= %.10e lam_min_H= %.10e "
+               "kappa2_H= %.6e k_max_A= %d k_min_A= %d k_max_H= %d k_min_H= %d chg_max_A= %.3e chg_min_A= %.3e "
+               "chg_max_H= %.3e chg_min_H= %.3e\n",
+               run, lmaxA, lminA, lmaxA / lminA, lmaxH, lminH, lmaxH / lminH, k[0], k[1], k[2], k[3],
+               chg[0], chg[1], chg[2], chg[3]);
+        fflush(stdout);
+    }
+}
+
+/* squared Frobenius norm of a tile of the factor; a diagonal tile counts its
+ * lower triangle only (its strict upper triangle is not part of L) */
+static int ir_op_lnorm(parsec_execution_stream_t *es, const parsec_tiled_matrix_t *desc,
+                       void *data, int uplo, int m, int n, void *op_args)
+{
+    (void)es; (void)uplo;
+    ir_op_args_t *a = (ir_op_args_t *)op_args;
+    hicma_parsec_ir_t *ir = a->ir;
+    const double *T = (const double *)data;
+    const int ld = desc->mb, NB = desc->mb;
+    const int rows = (m == desc->mt - 1) ? ir->N - m * NB : NB;
+    const int cols = (n == desc->nt - 1) ? ir->N - n * NB : NB;
+    double sq = 0.0;
+    for( int j = 0; j < cols; j++ )
+        for( int i = (m == n) ? j : 0; i < rows; i++ ) sq += T[(size_t)j * ld + i] * T[(size_t)j * ld + i];
+    a->colA[n * ir->NT + m] = sq;
+    return 0;
+}
+
+static void ir_dump_table(FILE *f, const char *name, int NT, const double *v, const uint16_t *u, const long *l)
+{
+    fprintf(f, "table %s\n", name);
+    for( int m = 0; m < NT; m++ ) {
+        for( int n = 0; n <= m; n++ ) {
+            if( NULL != v )      fprintf(f, "%s%.9e", n ? " " : "", v[n * NT + m]);
+            else if( NULL != u ) fprintf(f, "%s%u", n ? " " : "", (unsigned)u[n * NT + m]);
+            else                 fprintf(f, "%s%ld", n ? " " : "", l[n * NT + m]);
+        }
+        fprintf(f, "\n");
+    }
+}
+
+/* --ir_dump: what the precision decisions saw and produced, per tile. Called
+ * with the factor in FP64 in dcAd */
+static void ir_dump(hicma_parsec_ir_t *ir, int run)
+{
+    hicma_parsec_params_t *p = ir->params;
+    const int NT = ir->NT;
+    static const char *prec[4] = { "fp64", "fp32", "fp16", "fp8" };
+    double *normL = calloc((size_t)NT * NT, sizeof(double));
+    ir_op_args_t args = { .ir = ir, .colA = normL };
+    parsec_apply(ir->parsec, PARSEC_MATRIX_LOWER, (parsec_tiled_matrix_t *)&ir->data->dcAd, ir_op_lnorm, &args);
+    MPI_Allreduce(MPI_IN_PLACE, normL, NT * NT, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    for( int i = 0; i < NT * NT; i++ ) normL[i] = sqrt(normL[i]);
+    const int runtime = NULL != ir->rec.count[0];
+    if( runtime )
+        for( int i = 0; i < 4; i++ ) {
+            MPI_Allreduce(MPI_IN_PLACE, ir->rec.count[i], NT * NT, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+            MPI_Allreduce(MPI_IN_PLACE, ir->rec.sum[i], NT * NT, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        }
+    if( 0 == ir->rank ) {
+        char name[4096];
+        snprintf(name, sizeof(name), "%s.run%d.txt", ir->opt.dump, run);
+        FILE *f = fopen(name, "w");
+        if( NULL == f ) {
+            fprintf(stderr, "Error: cannot write %s\n", name);
+        } else {
+            const int adaptive = p->adaptive_decision || p->adaptive_decision_runtime;
+            fprintf(f, "# testing_potrf_ir --ir_dump, format 1\n");
+            fprintf(f, "# N= %d NB= %d NT= %d kind= %d strategy= %s eps= %.2e scale= %d mu= %.10e c= %g u_eff= %.3e "
+                    "shift_cu= %.6e attempts= %d run= %d norm_global= %.10e\n",
+                    ir->N, ir->NB, NT, p->kind_of_cholesky, ir_strategy(p, ir->u_eff), adaptive ? p->fixedacc : 0.0,
+                    ir->opt.scale, ir->mu, ir->c, ir->u_eff, ir->c * ir->u_eff, ir->attempts, run, ir->normF_global);
+            fprintf(f, "# factored matrix: F = mu*(D^-1 A D^-1 + shift_cu*I) with scale= 1, A + shift_cu*diag(A) with scale= 0\n");
+            if( adaptive )
+                fprintf(f, "# rule (hicma_parsec_get_precision_tile): with r = x*NT/norm_global, FP16 if r < eps/u_hp, "
+                        "else FP32 if r < eps/u_sp, else FP64; x = ||F_ij||_F for the map of a tile (table normF), "
+                        "x = ||L_ik||_F*||L_jk||_F for a GEMM of the run-time mode\n"
+                        "# u_hp= %.6e u_sp= %.6e thr_hp= %.10e thr_sp= %.10e\n",
+                        (double)HICMA_EPS_HP(p), (double)EPS_SP, p->fixedacc / HICMA_EPS_HP(p), p->fixedacc / EPS_SP);
+            else
+                fprintf(f, "# rule: static band map, band_dense_dp= %d band_dense_sp= %d (tiles within band_dense_dp of the "
+                        "diagonal FP64, within band_dense_sp FP32, the others FP16)\n",
+                        p->band_size_dense_dp, p->band_size_dense_sp);
+            fprintf(f, "# precision codes: %d FP64, %d FP32, %d FP16, %d FP8\n", DENSE_DP, DENSE_SP, DENSE_HP, DENSE_FP8);
+            fprintf(f, "# tables: NT rows; row m holds the columns n = 0..m of the lower triangle\n");
+            fprintf(f, "# normF: tile Frobenius norms of F the decisions saw (a diagonal tile counted in full); "
+                    "map_pre: precision map before the factorization; map_final: after it; normL: Frobenius norms "
+                    "of the tiles of the computed factor in FP64 (diagonal tiles: lower triangle)\n");
+            if( runtime )
+                fprintf(f, "# gemm_count_<p>: GEMMs that updated the tile in precision p; gemm_sum_<p>: sum of "
+                        "||L_ik||_F*||L_jk||_F over them (norms as the GEMM read them)\n");
+            ir_dump_table(f, "normF", NT, ir->normF, NULL, NULL);
+            ir_dump_table(f, "map_pre", NT, NULL, ir->decisions_pre, NULL);
+            ir_dump_table(f, "map_final", NT, NULL, p->decisions, NULL);
+            ir_dump_table(f, "normL", NT, normL, NULL, NULL);
+            if( runtime ) {
+                for( int i = 0; i < 4; i++ ) { snprintf(name, sizeof(name), "gemm_count_%s", prec[i]); ir_dump_table(f, name, NT, NULL, NULL, ir->rec.count[i]); }
+                for( int i = 0; i < 4; i++ ) { snprintf(name, sizeof(name), "gemm_sum_%s", prec[i]); ir_dump_table(f, name, NT, ir->rec.sum[i], NULL, NULL); }
+            }
+            fclose(f);
+        }
+    }
+    free(normL);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -746,8 +1067,10 @@ static double ir_residual(hicma_parsec_ir_t *ir, int step, int gmres_its, double
         *ferr = e / ir_norm_inf(N, xs);
     }
     if( 0 == ir->rank )
-        printf("IR step %3d: berr= %.3e ferr= %.3e dx= %.3e ratio= %.3e gmres= %d pbe= %.3e minv= %ld av= %ld\n",
-               step, berr, *ferr, dx, ratio, gmres_its, pbe, ir->n_minv, ir->n_av);
+        printf("IR step %3d: berr= %.3e ferr= %.3e dx= %.3e ratio= %.3e gmres= %d pbe= %.3e minv= %ld av= %ld "
+               "solver= %s trial= %d\n",
+               step, berr, *ferr, dx, ratio, gmres_its, pbe, ir->n_minv, ir->n_av,
+               ir_solver_str[ir->cur_solver], ir->cur_trial);
     return berr;
 }
 
@@ -840,9 +1163,49 @@ static int ir_gmres(hicma_parsec_ir_t *ir, const double *r, double *pbe)
     return kused;
 }
 
-static ir_result_t ir_refine(hicma_parsec_ir_t *ir)
+/* Preconditioned CG on A d = r with the preconditioner M of ir_minv, d0 = 0,
+ * in FP64. It stops when sqrt(r_k^T z_k) <= tol * sqrt(r_0^T z_0), after
+ * gmres_maxit iterations, or with the current d when p^T A p is not positive
+ * or a value is not finite. Returns the iterations, d in ir->dv; *pbe is the
+ * last sqrt(r_k^T z_k) / sqrt(r_0^T z_0) */
+static int ir_pcg(hicma_parsec_ir_t *ir, const double *r, double *pbe)
 {
-    const int N = ir->N;
+    const int N = ir->N, maxit = ir->opt.gmres_maxit;
+    if( NULL == ir->cg ) ir->cg = malloc(4 * (size_t)N * sizeof(double));
+    double *rr = ir->cg, *z = rr + N, *pv = z + N, *q = pv + N, *d = ir->dv;
+    *pbe = NAN;
+    memset(d, 0, N * sizeof(double));
+    memcpy(rr, r, N * sizeof(double));
+    ir_minv(ir, rr, z);
+    double rz = cblas_ddot(N, rr, 1, z, 1);
+    if( !isfinite(rz) ) { for( int i = 0; i < N; i++ ) d[i] = NAN; return 0; }   /* -> diverged */
+    if( !(rz > 0.0) ) return 0;
+    const double rz0 = rz;
+    memcpy(pv, z, N * sizeof(double));
+    int its = 0;
+    for( int k = 0; k < maxit; k++ ) {
+        ir_av(ir, pv, q);
+        double pq = cblas_ddot(N, pv, 1, q, 1);
+        if( !(pq > 0.0) || !isfinite(pq) ) break;
+        double alpha = rz / pq;
+        cblas_daxpy(N, alpha, pv, 1, d, 1);
+        cblas_daxpy(N, -alpha, q, 1, rr, 1);
+        ir_minv(ir, rr, z);
+        double rz_new = cblas_ddot(N, rr, 1, z, 1);
+        its = k + 1;
+        if( !isfinite(rz_new) ) break;
+        *pbe = sqrt(fabs(rz_new) / rz0);
+        if( !(rz_new > 0.0) || sqrt(rz_new) <= ir->opt.gmres_tol * sqrt(rz0) ) break;
+        double beta = rz_new / rz;
+        for( int i = 0; i < N; i++ ) pv[i] = z[i] + beta * pv[i];
+        rz = rz_new;
+    }
+    return its;
+}
+
+static ir_result_t ir_refine(hicma_parsec_ir_t *ir, int solver)
+{
+    const int N = ir->N, maxit = ir_maxit(ir, solver);
     ir_result_t res = { .status = IR_MAXIT };
     double t = ir_now();
     ir_minv(ir, ir->b, ir->x);
@@ -859,9 +1222,9 @@ static ir_result_t ir_refine(hicma_parsec_ir_t *ir)
         if( rn <= sqrt((double)N) * IR_UD * ir->normA_inf * xn ) { res.status = IR_CONVERGED; break; }
         if( stag ) { res.status = IR_STAGNATED; break; }
         if( pending >= 0 ) { res.status = pending; break; }   /* diverged or slow, and not converged */
-        if( 0 == ir->opt.solver || i >= ir->opt.maxit ) { res.status = slow >= 2 ? IR_SLOW : IR_MAXIT; break; }
-        if( 2 == ir->opt.solver ) {
-            its = ir_gmres(ir, ir->r, &pbe);
+        if( 0 == solver || i >= maxit ) { res.status = slow >= 2 ? IR_SLOW : IR_MAXIT; break; }
+        if( solver >= 2 ) {
+            its = (2 == solver) ? ir_gmres(ir, ir->r, &pbe) : ir_pcg(ir, ir->r, &pbe);
             res.gmres_its += its;
         } else {
             ir_minv(ir, ir->r, ir->dv);
@@ -884,7 +1247,7 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
     int failed = 0;
 
     ir->t_s2d = 0.0;
-    ir->kappaA = ir->kappaH = ir->probe_err = NAN;
+    ir->kappaA = ir->kappaH = ir->probe_err = ir->probe_abs = ir->normF2 = NAN;
     if( !ir->breakdown ) {
         /* The factor to FP64 in place; then FP64 spans and no stale FP32-sized
          * GPU copies, which DPLASMA's trsm would overrun */
@@ -907,6 +1270,11 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
             ir->kappaH = ir->normH_one * ir_onenorm_est(ir, ir_op_hinv);
         }
         if( ir->opt.probe > 0 ) ir->probe_err = ir_probe_factor(ir, ir->opt.probe);
+        /* These measurements run outside every timed phase (t_s2d is closed,
+         * t_solve0 and t_refine are taken per solver below) */
+        if( NULL != ir->opt.dump ) ir_dump(ir, run);
+        if( ir->opt.lanczos > 0 ) ir_spectrum(ir, run);
+        if( ir->opt.kappa2 > 0 ) ir_kappa2(ir, run);
     }
 
     if( NULL != ir->opt.xref && NULL == ir->xref ) {
@@ -927,37 +1295,41 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
         dplasma_dplrnt(ir->parsec, 0, (parsec_tiled_matrix_t *)&ir->dcS, (unsigned long long)ir->opt.seed + trial);
         ir_gather(ir, &ir->dcS, 0 == ir->opt.rhs ? ir->xtrue : ir->b);
         if( 0 == ir->opt.rhs ) ir_av(ir, ir->xtrue, ir->b);
-        ir->n_minv = ir->n_av = 0;
+        for( int si = 0; si < ir->opt.nsolvers; si++ ) {
+            const int solver = ir->opt.solvers[si];
+            ir->n_minv = ir->n_av = 0;
+            ir->cur_solver = solver; ir->cur_trial = trial;
 
-        ir_result_t res = { .status = IR_BREAKDOWN, .berr = NAN, .ferr = NAN, .berr0 = NAN };
-        ir->t_solve0 = ir->t_refine = 0.0;
-        if( !ir->breakdown ) res = ir_refine(ir);
-        failed |= IR_CONVERGED != res.status;
-        if( !(res.berr <= ir->berr_max) ) ir->berr_max = res.berr;   /* NaN stays */
+            ir_result_t res = { .status = IR_BREAKDOWN, .berr = NAN, .ferr = NAN, .berr0 = NAN };
+            ir->t_solve0 = ir->t_refine = 0.0;
+            if( !ir->breakdown ) res = ir_refine(ir, solver);
+            failed |= IR_CONVERGED != res.status;
+            if( !(res.berr <= ir->berr_max) ) ir->berr_max = res.berr;   /* NaN stays */
 
-        double total = ir->t_copyA + ir->t_preproc + ir->t_pre + ir->t_factor + ir->t_s2d + ir->t_solve0 + ir->t_refine;
-        if( 0 == ir->rank ) {
-            printf("IR_summary run= %d trial= %d N= %d NB= %d kind= %d strategy= %s solver= %s eps= %.2e scale= %d "
-                   "c= %g attempts= %d tiles_dp= %d tiles_sp= %d tiles_hp= %d gemm_dp= %ld gemm_sp= %ld gemm_hp= %ld "
-                   "status= %s steps= %d gmres_its= %d minv= %ld av= %ld berr0= %.3e berr= %.3e ferr= %.3e "
-                   "kappaA= %.3e kappaH= %.3e probe= %.3e t_copyA= %.4f t_preproc= %.4f t_pre= %.4f t_factor= %.4f "
-                   "t_s2d= %.4f t_solve0= %.4f t_refine= %.4f t_total= %.4f\n",
-                   run, trial, N, ir->NB, p->kind_of_cholesky, ir_strategy(p, ir->u_eff),
-                   0 == ir->opt.solver ? "none" : (1 == ir->opt.solver ? "ir" : "gmres-ir"),
-                   (p->adaptive_decision || p->adaptive_decision_runtime) ? p->fixedacc : 0.0,
-                   ir->opt.scale, ir->c, ir->attempts, ir->dp_tiles, ir->sp_tiles, ir->hp_tiles,
-                   ir->gemms[DENSE_DP], ir->gemms[DENSE_SP], ir->gemms[DENSE_HP],
-                   ir_status_str[res.status], res.steps, res.gmres_its, ir->n_minv, ir->n_av, res.berr0, res.berr, res.ferr,
-                   ir->kappaA, ir->kappaH, ir->probe_err, ir->t_copyA, ir->t_preproc, ir->t_pre, ir->t_factor,
-                   ir->t_s2d, ir->t_solve0, ir->t_refine, total);
-            printf("result_accuracy= %.6e\n", res.berr);
-            fflush(stdout);
-        }
-        if( 0 == trial && 0 == run && NULL != ir->opt.xsave && 0 == ir->rank && !ir->breakdown ) {
-            FILE *f = fopen(ir->opt.xsave, "wb");
-            if( NULL == f || (size_t)N != fwrite(ir->x, sizeof(double), N, f) )
-                fprintf(stderr, "Error: cannot write %s\n", ir->opt.xsave);
-            if( f ) fclose(f);
+            double total = ir->t_copyA + ir->t_preproc + ir->t_pre + ir->t_factor + ir->t_s2d + ir->t_solve0 + ir->t_refine;
+            if( 0 == ir->rank ) {
+                printf("IR_summary run= %d trial= %d N= %d NB= %d kind= %d strategy= %s solver= %s eps= %.2e scale= %d "
+                       "c= %g attempts= %d tiles_dp= %d tiles_sp= %d tiles_hp= %d gemm_dp= %ld gemm_sp= %ld gemm_hp= %ld "
+                       "status= %s steps= %d gmres_its= %d minv= %ld av= %ld berr0= %.3e berr= %.3e ferr= %.3e "
+                       "kappaA= %.3e kappaH= %.3e probe= %.3e t_copyA= %.4f t_preproc= %.4f t_pre= %.4f t_factor= %.4f "
+                       "t_s2d= %.4f t_solve0= %.4f t_refine= %.4f t_total= %.4f mu= %.6e u_eff= %.3e probe_abs= %.6e "
+                       "normF2= %.6e\n",
+                       run, trial, N, ir->NB, p->kind_of_cholesky, ir_strategy(p, ir->u_eff), ir_solver_str[solver],
+                       (p->adaptive_decision || p->adaptive_decision_runtime) ? p->fixedacc : 0.0,
+                       ir->opt.scale, ir->c, ir->attempts, ir->dp_tiles, ir->sp_tiles, ir->hp_tiles,
+                       ir->gemms[DENSE_DP], ir->gemms[DENSE_SP], ir->gemms[DENSE_HP],
+                       ir_status_str[res.status], res.steps, res.gmres_its, ir->n_minv, ir->n_av, res.berr0, res.berr, res.ferr,
+                       ir->kappaA, ir->kappaH, ir->probe_err, ir->t_copyA, ir->t_preproc, ir->t_pre, ir->t_factor,
+                       ir->t_s2d, ir->t_solve0, ir->t_refine, total, ir->mu, ir->u_eff, ir->probe_abs, ir->normF2);
+                printf("result_accuracy= %.6e\n", res.berr);
+                fflush(stdout);
+            }
+            if( 0 == si && 0 == trial && 0 == run && NULL != ir->opt.xsave && 0 == ir->rank && !ir->breakdown ) {
+                FILE *f = fopen(ir->opt.xsave, "wb");
+                if( NULL == f || (size_t)N != fwrite(ir->x, sizeof(double), N, f) )
+                    fprintf(stderr, "Error: cannot write %s\n", ir->opt.xsave);
+                if( f ) fclose(f);
+            }
         }
     }
     return failed;
@@ -967,6 +1339,9 @@ void hicma_parsec_ir_fini(hicma_parsec_ir_t *ir)
 {
     ir_vec_fini(&ir->dcR); ir_vec_fini(&ir->dcR2); ir_vec_fini(&ir->dcS);
     free(ir->avbuf); free(ir->avtmp); free(ir->decisions0);
+    free(ir->s1); free(ir->s2); free(ir->cg); free(ir->normF); free(ir->decisions_pre);
+    for( int i = 0; i < 4; i++ ) { free(ir->rec.count[i]); free(ir->rec.sum[i]); }
+    free(ir->opt.dump);
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if( ir->dcAir_pinned ) cudaHostUnregister(ir->dcAir.mat);
 #endif

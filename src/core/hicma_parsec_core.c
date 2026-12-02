@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include "hicma_kernel_time.h"
 #include "potrf_L_dense_mp_gpu_fp8_adaptive.h"
+#include "hicma_parsec_ir.h"   /* hicma_parsec_ir_gemm_rec: record of the run-time GEMM decisions */
 
 /* Compile-time alternatives (-DNAME=value):
  * CALL_HCORE_DSYRK  1: low-rank SYRK update T -= U (V^T V) U^T with HCORE_dsyrk;
@@ -4766,6 +4767,17 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             params_tlr->nb_gemms[LOW_RANK_DP*counter_stride+tid] += 1;
         } else if(LOW_RANK_SP == new_decision ) {
             params_tlr->nb_gemms[LOW_RANK_SP*counter_stride+tid] += 1;
+        }
+    }
+
+    /* testing_potrf_ir --ir_dump: per-tile record of the decision just taken.
+     * Read-only for the factorization; the GEMMs of one tile run in sequence. */
+    if( NULL != hicma_parsec_ir_gemm_rec ) {
+        const int slot = DENSE_DP == new_decision ? 0 : DENSE_SP == new_decision ? 1
+                       : DENSE_HP == new_decision ? 2 : DENSE_FP8 == new_decision ? 3 : -1;
+        if( slot >= 0 ) {
+            hicma_parsec_ir_gemm_rec->count[slot][idx_C] += 1;
+            hicma_parsec_ir_gemm_rec->sum[slot][idx_C] += Anorm * Bnorm;
         }
     }
 
