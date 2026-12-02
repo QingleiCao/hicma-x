@@ -1,7 +1,8 @@
 /**
  * @file hicma_parsec_ir.h
- * @brief Mixed-precision iterative refinement (classic IR and GMRES-IR) with
- *        the factor of a HiCMA-X Cholesky factorization (kinds 5, 9 and 10).
+ * @brief Mixed-precision iterative refinement (classic IR, GMRES-IR and
+ *        PCG-IR) with the factor of a HiCMA-X Cholesky factorization (kinds 5,
+ *        9 and 10), and measurements of that factor as a preconditioner.
  *
  * The factorization runs on a preprocessed copy of A: optionally scaled to
  * F = mu*(D^-1 A D^-1 + c*u_eff*I) with D = diag(a_ii)^(1/2), as in
@@ -9,7 +10,8 @@
  * c*u_eff*diag(a_ii) when not scaled. The refinement keeps an unchanged FP64
  * copy of A for the residuals and applies the factor, converted to FP64, as
  * M^-1 = mu*D^-1 (L L^T)^-1 D^-1. Classic IR follows LAPACK dsposv; GMRES-IR
- * is Higham & Pranesh Alg. 4.1 with u_r = u (left-preconditioned GMRES in FP64).
+ * is Higham & Pranesh Alg. 4.1 with u_r = u (left-preconditioned GMRES in FP64);
+ * PCG-IR replaces its GMRES by preconditioned conjugate gradients.
  *
  * @copyright (c) 2023-2025     Saint Louis University (SLU)
  * @copyright (c) 2023-2025     Massachusetts Institute of Technology (MIT)
@@ -24,16 +26,21 @@
 
 #include "hicma_parsec.h"
 
+#define HICMA_IR_MAX_SOLVERS 8
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /** Options of the refinement; the driver takes them out of argv (--ir*, --gmres*) */
 typedef struct hicma_parsec_ir_opts_s {
-    int    solver;       /**< --ir: 0 factorize and solve once, 1 classic IR (default), 2 GMRES-IR */
-    int    maxit;        /**< --ir_maxit: refinement steps (default 30 classic, 10 GMRES-IR) */
-    double gmres_tol;    /**< --gmres_tol: relative preconditioned residual of GMRES (default 1e-4) */
-    int    gmres_maxit;  /**< --gmres_maxit: GMRES iterations per step (default min(N, 500)) */
+    int    solver;       /**< --ir: first solver of the list; 0 factorize and solve once, 1 classic IR
+                              (default), 2 GMRES-IR, 3 PCG-IR */
+    int    solvers[HICMA_IR_MAX_SOLVERS]; /**< --ir a,b,...: every listed solver runs on each right-hand side */
+    int    nsolvers;     /**< number of entries of solvers */
+    int    maxit;        /**< --ir_maxit: refinement steps (default 30 classic, 10 GMRES-IR and PCG-IR) */
+    double gmres_tol;    /**< --gmres_tol: relative preconditioned residual of the inner solver (default 1e-4) */
+    int    gmres_maxit;  /**< --gmres_maxit: inner (GMRES or PCG) iterations per step (default min(N, 500)) */
     int    scale;        /**< --ir_scale: 1 (default) factorize mu*D^-1 A D^-1, 0 factorize A */
     double shift;        /**< --ir_shift: initial c of the diagonal shift c*u_eff (default 0) */
     int    shift_retry;  /**< --ir_shift_retry: on breakdown retry with c = 2, 8, 32, ... (default 0) */
@@ -43,9 +50,28 @@ typedef struct hicma_parsec_ir_opts_s {
     int    probe;        /**< --ir_probe: power iterations for ||F - LL^T||_2/||F||_2 (default 0, off) */
     int    condest;      /**< --ir_condest: 1 estimates kappa_1(A) and kappa_1(D^-1 A D^-1) */
     int    stop_slow;    /**< --ir_stop_slow: 1 stops when the contraction stays >= 0.5 (timing runs) */
+    int    lanczos;      /**< --ir_lanczos K: Lanczos steps on L^-1 F0 L^-T, the preconditioned matrix (default 0, off) */
+    int    kappa2;       /**< --ir_kappa2 K: Lanczos steps for the extreme eigenvalues of A and D^-1 A D^-1 (default 0, off) */
+    double mu;           /**< --ir_mu X: X > 0 replaces 0.1*65504 in the scale mu = X/(1 + c*u) (default 0) */
+    char  *dump;         /**< --ir_dump PREFIX: rank 0 writes PREFIX.run<run>.txt with the tile norms and precisions */
     char  *xsave;        /**< --ir_xsave FILE: rank 0 writes the first solution (binary doubles) */
     char  *xref;         /**< --ir_xref FILE: reference solution for the forward error of --ir_rhs 1 */
 } hicma_parsec_ir_opts_t;
+
+/**
+ * Record of the run-time GEMM decisions (--ir_dump): per updated tile, the
+ * number of GEMMs run in FP64, FP32, FP16 and FP8 and the sums of
+ * ||L_ik||_F ||L_jk||_F over them. The GEMMs that update one tile run one
+ * after another, so the entries need no lock. Index n*NT + m, as norm_tile.
+ */
+typedef struct hicma_parsec_ir_gemm_rec_s {
+    long   *count[4];    /**< slots: 0 FP64, 1 FP32, 2 FP16, 3 FP8 */
+    double *sum[4];
+} hicma_parsec_ir_gemm_rec_t;
+
+/** NULL (default): nothing is recorded. Set by testing_potrf_ir --ir_dump for
+ *  the time of a factorization; read by the run-time decision GEMM. */
+extern hicma_parsec_ir_gemm_rec_t *hicma_parsec_ir_gemm_rec;
 
 /** State of the refinement for one process */
 typedef struct hicma_parsec_ir_s {
@@ -81,6 +107,15 @@ typedef struct hicma_parsec_ir_s {
     double *b, *xtrue, *x, *r, *dv, *w, *tmp, *xref;
     double *V, *Hm, *cs, *sn, *g, *yk;  /**< GMRES workspace */
     int Vcols;
+    double *cg;         /**< PCG workspace, 4 x N */
+    double *s1, *s2;    /**< scratch of the split-preconditioned operator */
+    int cur_solver, cur_trial;          /**< solver and right-hand side of the step lines */
+
+    /* --ir_dump */
+    double *normF;      /**< tile norms the decisions of the current factorization saw */
+    double normF_global;
+    uint16_t *decisions_pre;            /**< precision map before the current factorization */
+    hicma_parsec_ir_gemm_rec_t rec;     /**< run-time GEMM record (allocated with --ir_dump) */
 
     /* counters and times of the current trial / run */
     long n_minv, n_av;
@@ -88,10 +123,11 @@ typedef struct hicma_parsec_ir_s {
     int dp_tiles, sp_tiles, hp_tiles;
     long gemms[NB_DECISIONS+1];      /**< GEMMs per precision (--verbose 2 or more; -1 otherwise) */
     double kappaA, kappaH, probe_err;
+    double probe_abs, normF2;        /**< --ir_probe: estimates of ||F - L L^T||_2 and ||F||_2 (F with its shift) */
 } hicma_parsec_ir_t;
 
 /**
- * @brief Take the --ir* and --gmres* options out of argv
+ * @brief Take the --ir* and --gmres* options out of argv (--ir takes a comma list)
  * @return 0 on success, -1 on a malformed option
  */
 int hicma_parsec_ir_parse_args(int *argc, char **argv, hicma_parsec_ir_opts_t *opt);
