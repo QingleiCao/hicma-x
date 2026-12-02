@@ -65,6 +65,9 @@ void hicma_parsec_ir_print_help(void)
            "  --ir_nofactor          1: no factorization. M^-1 v = D^-2 v, D = diag(A)^1/2, so PCG-IR (--ir 3, the only\n"
            "                         solver allowed) is conjugate gradients on D^-1 A D^-1; the measurements of the\n"
            "                         factor (--ir_probe, --ir_condest, --ir_lanczos, --ir_kappa2, --ir_dump) are skipped\n"
+           "  --ir_gpu_s2d           1 (default): the FP32 tiles of the factor are widened to FP64 on the GPU and the\n"
+           "                         factor stays there for the solves (one process with GPUs); 0: the factor is\n"
+           "                         converted on the host and sent to the GPU again by the first solve\n"
            "  --ir_dump PREFIX       rank 0 writes PREFIX.run<run>.txt: tile norms, precision maps, norms of the\n"
            "                         factor's tiles and, in the run-time mode, the GEMMs per tile and precision\n"
            "  --ir_xsave FILE        rank 0 writes the first solution (N doubles)\n"
@@ -76,7 +79,7 @@ int hicma_parsec_ir_parse_args(int *argc, char **argv, hicma_parsec_ir_opts_t *o
 {
     memset(opt, 0, sizeof(*opt));
     opt->solver = 1; opt->maxit = -1; opt->gmres_tol = 1e-4; opt->gmres_maxit = -1;
-    opt->scale = 1; opt->seed = 3872; opt->trials = 1;
+    opt->scale = 1; opt->seed = 3872; opt->trials = 1; opt->gpu_s2d = 1;
     opt->solvers[0] = 1; opt->nsolvers = 1;
 
     struct { const char *name; int type; void *target; } tab[] = {   /* type 0 int, 1 double, 2 string, 3 solver list */
@@ -86,7 +89,7 @@ int hicma_parsec_ir_parse_args(int *argc, char **argv, hicma_parsec_ir_opts_t *o
         {"ir_trials", 0, &opt->trials}, {"ir_probe", 0, &opt->probe}, {"ir_condest", 0, &opt->condest},
         {"ir_stop_slow", 0, &opt->stop_slow}, {"ir_xsave", 2, &opt->xsave}, {"ir_xref", 2, &opt->xref},
         {"ir_lanczos", 0, &opt->lanczos}, {"ir_kappa2", 0, &opt->kappa2}, {"ir_mu", 1, &opt->mu},
-        {"ir_dump", 2, &opt->dump}, {"ir_nofactor", 0, &opt->nofactor},
+        {"ir_dump", 2, &opt->dump}, {"ir_nofactor", 0, &opt->nofactor}, {"ir_gpu_s2d", 0, &opt->gpu_s2d},
         {NULL, 0, NULL}
     };
 
@@ -482,8 +485,8 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
         why = "no --check (the refinement measures the factor itself, see --ir_probe)";
     else if( opt->trials < 1 || opt->scale < 0 || opt->scale > 1 || opt->nsolvers < 1
              || opt->rhs < 0 || opt->rhs > 1 || opt->gmres_tol <= 0.0 || opt->shift < 0.0
-             || opt->lanczos < 0 || opt->kappa2 < 0 || opt->mu < 0.0 )
-        why = "valid --ir, --ir_trials, --ir_scale, --ir_rhs, --gmres_tol, --ir_shift, --ir_lanczos, --ir_kappa2 and --ir_mu values";
+             || opt->lanczos < 0 || opt->kappa2 < 0 || opt->mu < 0.0 || opt->gpu_s2d < 0 || opt->gpu_s2d > 1 )
+        why = "valid --ir, --ir_trials, --ir_scale, --ir_rhs, --gmres_tol, --ir_shift, --ir_lanczos, --ir_kappa2, --ir_mu and --ir_gpu_s2d values";
     for( int i = 0; i < opt->nsolvers && NULL == why; i++ )
         if( opt->solvers[i] < 0 || opt->solvers[i] >= IR_NSOLVERS )
             why = "--ir values 0 (one solve), 1 (classic IR), 2 (GMRES-IR) or 3 (PCG-IR)";
@@ -550,6 +553,7 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
             ir->rec.sum[i] = calloc((size_t)params->MT * NT, sizeof(double));
         }
     ir->av_gpu = 1 == params->nodes && params->gpus > 0;
+    ir->gpu_s2d = ir->opt.gpu_s2d && 1 == params->nodes && params->gpus > 0;
     if( params->nodes > 1 && 0 == params->rank )
         fprintf(stderr, "Warning: with several processes every M^-1 v (dplasma_dpotrs) moves tiles of the factor "
                 "to the ranks owning the vector (process-grid column 0); the refinement time includes that traffic\n");
@@ -626,11 +630,17 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
 /* Factorization                                                            */
 /* ------------------------------------------------------------------------ */
 
-/* Back to the unchanged A: FP64 spans and no GPU copies of the old factor */
+/* Back to the unchanged A: FP64 spans and no GPU copies of the old factor.
+ * With --ir_gpu_s2d the old factor (or what a broken-down factorization left)
+ * may be current on the GPU only; it is dropped there, not brought back, since
+ * the copy overwrites every tile. */
 static void ir_restore(hicma_parsec_ir_t *ir)
 {
     parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&ir->data->dcAd;
-    hicma_parsec_change_nb_elts(ir->parsec, dplasmaLower, A, sizeof(double));
+    if( ir->gpu_s2d )
+        hicma_parsec_forget_gpu_copies(dplasmaLower, A, sizeof(double));
+    else
+        hicma_parsec_change_nb_elts(ir->parsec, dplasmaLower, A, sizeof(double));
     dplasma_dlacpy(ir->parsec, dplasmaLower, (parsec_tiled_matrix_t *)&ir->dcAir, A);
 }
 
@@ -1281,9 +1291,23 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
                 if( ir_mine(A, m, n) && DENSE_DP != p->decisions[n * NT + m] ) nondp = 1;
         MPI_Allreduce(MPI_IN_PLACE, &nondp, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
         double t = ir_now();
+        ir->s2d_gpu = 0;
         if( nondp ) {
-            hicma_parsec_convert_s2d(ir->parsec, ir->data, p);
-            hicma_parsec_change_nb_elts(ir->parsec, dplasmaLower, A, sizeof(double));
+            /* On the GPU when possible: the factor is widened where it is and
+             * stays on the device for the solves. Otherwise on the host, which
+             * brings the factor back and has the solves send it again. */
+            int rc = ir->gpu_s2d ? hicma_parsec_convert_s2d_gpu(ir->parsec, ir->data, p) : 1;
+            if( rc < 0 ) {
+                if( 0 == ir->rank )
+                    fprintf(stderr, "Error: the factor could not be widened to FP64 on the GPU; "
+                            "rerun with --ir_gpu_s2d 0 (conversion on the host)\n");
+                exit(1);
+            }
+            if( rc > 0 ) {
+                hicma_parsec_convert_s2d(ir->parsec, ir->data, p);
+                hicma_parsec_change_nb_elts(ir->parsec, dplasmaLower, A, sizeof(double));
+            }
+            ir->s2d_gpu = 0 == rc;
         }
         ir->t_s2d = ir_now() - t;
         ir->factor_fp64 = 1;
@@ -1336,14 +1360,15 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
                        "status= %s steps= %d gmres_its= %d minv= %ld av= %ld berr0= %.3e berr= %.3e ferr= %.3e "
                        "kappaA= %.3e kappaH= %.3e probe= %.3e t_copyA= %.4f t_preproc= %.4f t_pre= %.4f t_factor= %.4f "
                        "t_s2d= %.4f t_solve0= %.4f t_refine= %.4f t_total= %.4f mu= %.6e u_eff= %.3e probe_abs= %.6e "
-                       "normF2= %.6e\n",
+                       "normF2= %.6e s2d_gpu= %d\n",
                        run, trial, N, ir->NB, p->kind_of_cholesky, ir_strategy(p, ir->u_eff), ir_solver_str[solver],
                        (p->adaptive_decision || p->adaptive_decision_runtime) ? p->fixedacc : 0.0,
                        ir->opt.scale, ir->c, ir->attempts, ir->dp_tiles, ir->sp_tiles, ir->hp_tiles,
                        ir->gemms[DENSE_DP], ir->gemms[DENSE_SP], ir->gemms[DENSE_HP],
                        ir_status_str[res.status], res.steps, res.gmres_its, ir->n_minv, ir->n_av, res.berr0, res.berr, res.ferr,
                        ir->kappaA, ir->kappaH, ir->probe_err, ir->t_copyA, ir->t_preproc, ir->t_pre, ir->t_factor,
-                       ir->t_s2d, ir->t_solve0, ir->t_refine, total, ir->mu, ir->u_eff > 0.0 ? ir->u_eff : 0.0, ir->probe_abs, ir->normF2);
+                       ir->t_s2d, ir->t_solve0, ir->t_refine, total, ir->mu, ir->u_eff > 0.0 ? ir->u_eff : 0.0, ir->probe_abs, ir->normF2,
+                       ir->s2d_gpu);
                 printf("result_accuracy= %.6e\n", res.berr);
                 fflush(stdout);
             }

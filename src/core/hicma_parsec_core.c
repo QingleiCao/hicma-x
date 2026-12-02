@@ -782,6 +782,43 @@ static int hicma_reallocate_tile_on_gpu(parsec_device_cuda_module_t *cuda_device
     return 0;
 }
 
+/* See hicma_parsec_core.h */
+int hicma_parsec_core_widen_tile_gpu(parsec_tiled_matrix_t *descA,
+                                     parsec_device_cuda_module_t *cuda_device,
+                                     parsec_gpu_task_t *gpu_task,
+                                     parsec_cuda_exec_stream_t *cuda_stream,
+                                     parsec_data_copy_t *copy,
+                                     void *T, int m, int n)
+{
+    parsec_device_gpu_module_t *gpu_device = &cuda_device->super;
+    const size_t target_bytes = (size_t)descA->mb * (size_t)descA->nb * sizeof(double);
+    parsec_data_copy_t *active_copy = copy;
+
+    if( NULL != copy && NULL != copy->original ) {
+        parsec_data_copy_t *dev_copy = PARSEC_DATA_GET_COPY(copy->original, copy->device_index);
+        if( NULL != dev_copy ) active_copy = dev_copy;
+    }
+    if( NULL == active_copy || NULL == T || T != active_copy->device_private ) {
+        fprintf(stderr, "No device copy of tile (%d, %d) to widen to FP64 on the GPU\n", m, n);
+        return -1;
+    }
+
+    /* A new buffer for the FP64 tile: the FP32 one is read by the conversion,
+     * so it is released only after the conversion has run */
+    void *wide = hicma_gpu_zone_malloc_with_evict(gpu_device, gpu_task, active_copy, target_bytes);
+    if( NULL == wide ) {
+        fprintf(stderr, "No GPU memory for the FP64 copy of tile (%d, %d) (%zu bytes)\n", m, n, target_bytes);
+        return -1;
+    }
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, T, descA->mb, OMNICAST_FP64, wide, descA->mb, descA->mb,
+                                            descA->nb, NULL, cuda_stream->cuda_stream) );
+    cudaStreamSynchronize(cuda_stream->cuda_stream);
+    zone_free(gpu_device->memory, T);
+    active_copy->device_private = wide;
+    hicma_update_tile_nb_elts(active_copy, gpu_task, target_bytes);
+    return 0;
+}
+
 #if !defined(PARSEC_GPU_ALLOC_PER_TILE)
 /* Bytes of the zone allocation that starts at ptr; 0 if none does */
 static size_t hicma_gpu_zone_bytes(const zone_malloc_t *zone, const void *ptr)

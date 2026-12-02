@@ -38,6 +38,7 @@ supports kinds 5, 9 and 10 in the dense layout, and refuses `--check`,
 | `--ir_lanczos` | 0 | K > 0: K Lanczos steps (full reorthogonalization) on L̂⁻¹F₀L̂⁻ᵀ, with F₀ the factored matrix without its shift. Its eigenvalues are those of M⁻¹A. Prints `IR_spectrum` (smallest and largest Ritz value, `dev1` = max abs(θ−1), and their relative change since half of the steps) and `IR_ritz` (all Ritz values) |
 | `--ir_kappa2` | 0 | K > 0: K Lanczos steps for λ_max of A and of H = D⁻¹AD⁻¹ and, with an unshifted FP64 factor, for λ_min through the factor. Prints `IR_kappa2` |
 | `--ir_nofactor` | 0 | 1: no factorization. M⁻¹v = D⁻²v, so PCG-IR (`--ir 3`, the only solver allowed) is conjugate gradients on D⁻¹AD⁻¹ in FP64. `IR_summary` then has `strategy= none`, zero tiles, GEMMs and factorization time; the measurements of the factor are skipped |
+| `--ir_gpu_s2d` | 1 | 1: the FP32 tiles of the factor are widened to FP64 on the GPU and the factor stays there for the solves (one process with GPUs; otherwise the host conversion is used). 0: the factor is converted on the host and sent to the GPU again by the first solve |
 | `--ir_dump PREFIX` | | rank 0 writes `PREFIX.run<run>.txt`: the tile norms the decisions saw, the precision map before and after the factorization, the Frobenius norms of the factor's tiles and, for RAP, the GEMMs per tile and precision with the sums of ‖L_ik‖_F‖L_jk‖_F |
 | `--ir_xsave FILE`, `--ir_xref FILE` | | write the first solution / read a reference for the forward error of `--ir_rhs 1` |
 
@@ -70,7 +71,7 @@ Every run prints one line per right-hand side and solver:
 IR_summary run= trial= N= NB= kind= strategy= solver= eps= scale= c= attempts=
   tiles_dp= tiles_sp= tiles_hp= gemm_dp= gemm_sp= gemm_hp= status= steps= gmres_its=
   minv= av= berr0= berr= ferr= kappaA= kappaH= probe= t_copyA= t_preproc= t_pre=
-  t_factor= t_s2d= t_solve0= t_refine= t_total= mu= u_eff= probe_abs= normF2=
+  t_factor= t_s2d= t_solve0= t_refine= t_total= mu= u_eff= probe_abs= normF2= s2d_gpu=
 ```
 
 Field notes:
@@ -97,7 +98,9 @@ Field notes:
 - prints the quantiles of the decision ratio ‖A_ij‖_F·NT/‖A‖_F. A tile is FP16 below ε/u₁₆ and FP32 below ε/u₃₂.
 
 **Solve.**
-- **Conversion.** After the factorization, `hicma_parsec_convert_s2d` converts the factor's FP32 tiles to FP64 in place. `hicma_parsec_change_nb_elts` then resets the tile spans and drops the FP32-sized GPU copies, which DPLASMA's trsm would otherwise overrun.
+- **Conversion.** The solves use DPLASMA's FP64 kernels, so the factor's FP32 tiles are widened to FP64 after the factorization (`t_s2d`; `s2d_gpu=` in `IR_summary` says where).
+  - On the GPU (`--ir_gpu_s2d 1`, the default with one process and GPUs): `hicma_parsec_convert_s2d_gpu` runs one GPU task per FP32 tile. The task allocates an FP64 buffer on the device, converts into it, releases the FP32 buffer and sets the tile's span. The FP64 copy on the device becomes the current version, so the solves find the factor on the GPU: nothing comes back to the host and nothing is sent again. The tile codes in `decisions` are unchanged. Before the next factorization `hicma_parsec_forget_gpu_copies` drops these copies without bringing them back, since the copy of A overwrites every tile.
+  - On the host (`--ir_gpu_s2d 0`, and always with several processes): `hicma_parsec_convert_s2d` converts in place, which brings every tile back from the GPU. `hicma_parsec_change_nb_elts` then resets the tile spans and drops the FP32-sized GPU copies, which DPLASMA's trsm would otherwise overrun; the first solve sends the FP64 factor to the GPU again.
 - **Products.**
   - M⁻¹v is `dplasma_dpotrs` on the GPUs, with μ and D applied on the host.
   - A·v on one process with GPUs is tril(A)v + tril(A)ᵀv − diag(A)∘v: two `dplasma_dtrmm` on the GPU with `dcAir`, which is pinned once and stays resident.
