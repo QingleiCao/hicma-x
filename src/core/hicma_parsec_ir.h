@@ -54,6 +54,8 @@ typedef struct hicma_parsec_ir_opts_s {
     int    kappa2;       /**< --ir_kappa2 K: Lanczos steps for the extreme eigenvalues of A and D^-1 A D^-1 (default 0, off) */
     double mu;           /**< --ir_mu X: X > 0 replaces 0.1*65504 in the scale mu = X/(1 + c*u) (default 0) */
     int    nofactor;     /**< --ir_nofactor 1: no factorization; M^-1 v = D^-2 v, so PCG-IR is CG on D^-1 A D^-1 (--ir 3 only) */
+    int    gpu_s2d;      /**< --ir_gpu_s2d: 1 (default) widens the FP32 tiles of the factor to FP64 on the GPU, where the
+                          *   factor stays for the solves (one process with GPUs); 0 converts on the host */
     char  *dump;         /**< --ir_dump PREFIX: rank 0 writes PREFIX.run<run>.txt with the tile norms and precisions */
     char  *xsave;        /**< --ir_xsave FILE: rank 0 writes the first solution (binary doubles) */
     char  *xref;         /**< --ir_xref FILE: reference solution for the forward error of --ir_rhs 1 */
@@ -89,6 +91,7 @@ typedef struct hicma_parsec_ir_s {
     double *avbuf;      /**< per-thread partial products of A*v, nthreads x N */
     double *avtmp;      /**< second half of A*v on the GPU */
     int av_gpu;         /**< 1: A*v with two DPLASMA trmm on the GPU (one process) */
+    int gpu_s2d;        /**< 1: --ir_gpu_s2d applies (one process with GPUs): the factor is widened on the GPU */
     int dcAir_pinned;   /**< dcAir registered with cudaHostRegister */
     uint16_t *decisions0; /**< precision map before the first factorization */
     double berr_max;    /**< largest final backward error so far (NaN if any) */
@@ -101,6 +104,7 @@ typedef struct hicma_parsec_ir_s {
     double mu;          /**< scale of the current factor (1 when not scaled) */
     int attempts;       /**< factorizations of the current run */
     int factor_fp64;    /**< 1 once the current factor is FP64 in dcAd */
+    int s2d_gpu;        /**< 1 if the factor was widened to FP64 on the GPU (--ir_gpu_s2d), 0 on the host */
     int breakdown;      /**< 1 when the current run's factorization failed */
     int nthreads;
 

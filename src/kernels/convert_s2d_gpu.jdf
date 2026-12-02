@@ -1,0 +1,190 @@
+extern "C" %{
+/**
+ * @file convert_s2d_gpu.jdf
+ * @brief Widen the FP32-stored dense tiles of the lower triangle to FP64 on the GPU
+ *
+ * The host conversion (convert_s2d.jdf) brings every tile back from the GPU,
+ * widens it in place and leaves the FP64 tiles to be sent again by the next
+ * GPU taskpool. Here each tile is widened where it is: a GPU task reads the
+ * FP32 copy on the device (staging it in first if only the host has it) and
+ * writes an FP64 copy of it on the device. The factor stays on the GPU for the
+ * solves that follow; the host copies are stale until PaRSEC brings a tile
+ * back for a CPU task.
+ *
+ * One process with GPUs only (hicma_parsec_convert_s2d_gpu checks). The tile
+ * codes in decisions are left as they are, so the precision map of the
+ * factorization can still be read after the conversion.
+ */
+#include "hicma_parsec.h"
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#include "parsec/data_internal.h"
+#include "parsec/mca/device/device_gpu.h"
+#include "parsec/utils/zone_malloc.h"
+#endif
+
+/* Dense tiles stored in FP32: codes SP, HP and FP8 (kinds 9 and 10 keep FP16
+ * and FP8 as operand copies only) */
+static inline int widen_tile(const uint16_t *decisions, int lmt, int m, int n)
+{
+    const uint16_t d = decisions[n * lmt + m];
+    return DENSE_SP == d || DENSE_HP == d || DENSE_FP8 == d;
+}
+
+/* Set by a task whose tile could not be widened */
+static int widen_failed = 0;
+
+%}
+
+descA         [ type = "parsec_tiled_matrix_t *" ]
+decisions     [ type = "uint16_t *" ]
+params_tlr    [ type = "hicma_parsec_params_t *" ]
+
+Widen(m, n)
+
+m = 0 .. descA->lmt-1
+n = 0 .. m
+
+: descA(m, n)
+
+RW A <- (%{ return widen_tile(decisions, descA->lmt, m, n); %}) ? descA(m, n) : NULL
+     -> (%{ return widen_tile(decisions, descA->lmt, m, n); %}) ? descA(m, n)
+
+BODY [type=CUDA stage_in=hicma_gpu_stage_in]
+{
+    if( NULL != A ) {
+        if( 0 != hicma_parsec_core_widen_tile_gpu(descA, cuda_device, gpu_task, cuda_stream,
+                                                  this_task->data._f_A.data_out, A, m, n) ) {
+            widen_failed = 1;
+        }
+    }
+    (void)params_tlr;
+}
+END
+
+BODY [type=HIP stage_in=hicma_gpu_stage_in]
+{
+    if( NULL != A ) {
+        if( 0 != hicma_parsec_core_widen_tile_gpu(descA, cuda_device, gpu_task, cuda_stream,
+                                                  this_task->data._f_A.data_out, A, m, n) ) {
+            widen_failed = 1;
+        }
+    }
+    (void)params_tlr;
+}
+END
+
+extern "C" %{
+
+/**
+ * @brief Widen the FP32-stored tiles of the dense matrix dcAd to FP64 on the GPU
+ *
+ * @param [in] parsec:     PaRSEC context
+ * @param [in] data:       HiCMA data (dcAd, lower triangle)
+ * @param [in] params_tlr: parameters; decisions gives the stored precision of each tile
+ * @return 0 on success; 1 if the conversion does not apply (no GPU, several
+ *         processes, or a layout other than the dense one in dcAd), so that the
+ *         caller uses hicma_parsec_convert_s2d; -1 if a tile could not be
+ *         widened on the GPU (the tiles already widened stay FP64)
+ */
+int hicma_parsec_convert_s2d_gpu(parsec_context_t *parsec,
+                                 hicma_parsec_data_t *data,
+                                 hicma_parsec_params_t *params_tlr)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    if( params_tlr->gpus < 1 || params_tlr->nodes > 1 || params_tlr->adaptive_memory
+        || params_tlr->band_size_dense < params_tlr->NT || params_tlr->auto_band ) {
+        return 1;
+    }
+    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&data->dcAd;
+    parsec_convert_s2d_gpu_taskpool_t *taskpool = parsec_convert_s2d_gpu_new(A, params_tlr->decisions, params_tlr);
+    if( NULL == taskpool ) return 1;
+
+    parsec_add2arena(&taskpool->arenas_datatypes[PARSEC_convert_s2d_gpu_DEFAULT_ADT_IDX],
+                     parsec_datatype_double_t, PARSEC_MATRIX_FULL,
+                     1, A->mb, A->nb, A->mb,
+                     PARSEC_ARENA_ALIGNMENT_SSE, -1 );
+
+    widen_failed = 0;
+    parsec_context_add_taskpool(parsec, (parsec_taskpool_t *)taskpool);
+    parsec_context_start(parsec);
+    parsec_context_wait(parsec);
+
+    parsec_del2arena(&taskpool->arenas_datatypes[PARSEC_convert_s2d_gpu_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t *)taskpool);
+    return widen_failed ? -1 : 0;
+#else
+    (void)parsec; (void)data; (void)params_tlr;
+    return 1;
+#endif
+}
+
+/**
+ * @brief Forget the GPU copies of the tiles of uplo and give the tiles the size of element_size
+ *
+ * For a matrix whose content is about to be overwritten on the host: the GPU
+ * copies are released without being brought back, also when they are newer
+ * than the host copies, and every host copy becomes the valid one. Call it
+ * between taskpools only.
+ *
+ * @param [in] uplo:         dplasmaLower or dplasmaUpper
+ * @param [in] A:            the matrix
+ * @param [in] element_size: bytes per element of the tiles from now on
+ * @return 0
+ */
+int hicma_parsec_forget_gpu_copies(dplasma_enum_t uplo, parsec_tiled_matrix_t *A, size_t element_size)
+{
+    parsec_data_collection_t *dc = (parsec_data_collection_t *)A;
+
+    for( int n = 0; n < A->lnt; ++n ) {
+        for( int m = 0; m < A->lmt; ++m ) {
+            if( (dplasmaLower == uplo && m < n) || (dplasmaUpper == uplo && m > n) ) continue;
+            if( dc->myrank != dc->rank_of(dc, m, n) ) continue;
+
+            parsec_data_t *original = dc->data_of(dc, m, n);
+            parsec_atomic_lock(&original->lock);
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+            uint32_t version = 0;
+            for( int device_index = 1; device_index < (int)parsec_nb_devices; ++device_index ) {
+                parsec_device_module_t *device = parsec_mca_device_get(device_index);
+                if( NULL == device || !PARSEC_DEV_IS_GPU(device->type) ) continue;
+                parsec_device_gpu_module_t *gpu_device = (parsec_device_gpu_module_t *)device;
+                parsec_data_copy_t *gpu_copy = PARSEC_DATA_GET_COPY(original, device_index);
+                if( NULL == gpu_copy ) continue;
+
+                /* No taskpool runs, so nothing reads or transfers the copy */
+                assert(0 == gpu_copy->readers);
+                assert(PARSEC_DATA_STATUS_UNDER_TRANSFER != gpu_copy->data_transfer_status);
+                assert(0 != (gpu_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED));
+                if( gpu_copy->version > version ) version = gpu_copy->version;
+
+                parsec_list_item_ring_chop((parsec_list_item_t *)gpu_copy);
+                PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
+                parsec_data_copy_detach(original, gpu_copy, device_index);
+#if defined(PARSEC_GPU_ALLOC_PER_TILE)
+                gpu_device->memory_free(gpu_device, gpu_copy->device_private);
+#else
+                zone_free(gpu_device->memory, gpu_copy->device_private);
+#endif
+                gpu_copy->device_private = NULL;
+                PARSEC_OBJ_RELEASE(gpu_copy);
+                gpu_device->data_avail_epoch++;
+            }
+            /* The host copy is the only one left and will be overwritten: it is
+             * the reference from now on, whatever the GPU held */
+            parsec_data_copy_t *cpu_copy = PARSEC_DATA_GET_COPY(original, 0);
+            if( NULL != cpu_copy ) {
+                if( cpu_copy->version < version ) cpu_copy->version = version;
+                cpu_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+                cpu_copy->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
+                original->owner_device = 0;
+            }
+#endif
+            original->span = (size_t)A->mb * A->nb * element_size;
+            parsec_atomic_unlock(&original->lock);
+        }
+    }
+    return 0;
+}
+
+%}
