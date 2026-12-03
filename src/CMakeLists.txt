@@ -106,6 +106,7 @@ set(JDF
     kernels/convert_d2s.jdf
     kernels/convert_s2d.jdf
     kernels/convert_s2d_gpu.jdf
+    kernels/ir_prep_gpu.jdf
     kernels/change_nb_elts.jdf
     kernels/datatype_convert_dense_static.jdf
     kernels/datatype_convert_dense_adaptive.jdf
@@ -174,6 +175,16 @@ if(HICMA_PARSEC_HAVE_CUDA)
         message(STATUS "Adding CUDA files")
     endif(ENABLE_CUTLASS)
 endif(HICMA_PARSEC_HAVE_CUDA)
+
+# Iterative refinement on the GPU (--ir_gpu_direct): one source for CUDA and HIP
+if(HICMA_PARSEC_HAVE_CUDA)
+    list(APPEND SRC core/hicma_parsec_ir_gpu.cu)
+endif(HICMA_PARSEC_HAVE_CUDA)
+if(HICMA_PARSEC_HAVE_HIP)
+    set_source_files_properties(core/hicma_parsec_ir_gpu.cu PROPERTIES LANGUAGE HIP)
+    set_source_files_properties(core/hicma_parsec_ir_gpu.cu PROPERTIES COMPILE_FLAGS "-x hip")
+    list(APPEND SRC core/hicma_parsec_ir_gpu.cu)
+endif(HICMA_PARSEC_HAVE_HIP)
 
 # HIP support
 if(HICMA_PARSEC_HAVE_HIP)

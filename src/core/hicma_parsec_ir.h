@@ -56,6 +56,10 @@ typedef struct hicma_parsec_ir_opts_s {
     int    nofactor;     /**< --ir_nofactor 1: no factorization; M^-1 v = D^-2 v, so PCG-IR is CG on D^-1 A D^-1 (--ir 3 only) */
     int    gpu_s2d;      /**< --ir_gpu_s2d: 1 (default) widens the FP32 tiles of the factor to FP64 on the GPU, where the
                           *   factor stays for the solves (one process with GPUs); 0 converts on the host */
+    int    gpu_direct;   /**< --ir_gpu_direct: 1 builds F on the GPU from a device copy of A (norms, scaling and
+                          *   conversion to the storage precisions), solves with the factor as stored (FP32 tiles
+                          *   read in FP32, arithmetic in FP64) and multiplies by A on the GPU, with no host phase
+                          *   and no copy of the factor; one process with one GPU (default 0) */
     char  *dump;         /**< --ir_dump PREFIX: rank 0 writes PREFIX.run<run>.txt with the tile norms and precisions */
     char  *xsave;        /**< --ir_xsave FILE: rank 0 writes the first solution (binary doubles) */
     char  *xref;         /**< --ir_xref FILE: reference solution for the forward error of --ir_rhs 1 */
@@ -93,6 +97,9 @@ typedef struct hicma_parsec_ir_s {
     int av_gpu;         /**< 1: A*v with two DPLASMA trmm on the GPU (one process) */
     int gpu_s2d;        /**< 1: --ir_gpu_s2d applies (one process with GPUs): the factor is widened on the GPU */
     int dcAir_pinned;   /**< dcAir registered with cudaHostRegister */
+    int gpu_direct;     /**< --ir_gpu_direct 1 applies */
+    struct hicma_ir_gpu_s *gpu;  /**< device arrays of --ir_gpu_direct */
+    int gpu_dev;        /**< PaRSEC index of the GPU device (--ir_gpu_direct) */
     uint16_t *decisions0; /**< precision map before the first factorization */
     double berr_max;    /**< largest final backward error so far (NaN if any) */
 
