@@ -725,6 +725,31 @@ int hicma_gpu_stage_in(parsec_gpu_task_t *gtask, uint32_t flow_mask,
 #endif
     return parsec_default_gpu_stage_in(gtask, flow_mask, gpu_stream);
 }
+
+int hicma_parsec_core_ir_build_tile_gpu(parsec_tiled_matrix_t *descA,
+                                        parsec_gpu_task_t *gpu_task,
+                                        parsec_data_copy_t *copy,
+                                        void *T, int fp32)
+{
+    const size_t target_bytes = (size_t)descA->mb * (size_t)descA->nb * (fp32 ? sizeof(float) : sizeof(double));
+    if( NULL == copy || NULL == copy->original || NULL == T ) {
+        fprintf(stderr, "No device copy of a tile of F to build on the GPU\n");
+        return -1;
+    }
+#if !defined(PARSEC_GPU_ALLOC_PER_TILE)
+    parsec_device_module_t *dev = parsec_mca_device_get(copy->device_index);
+    if( NULL != dev && PARSEC_DEV_IS_GPU(dev->type) ) {
+        size_t have = hicma_gpu_zone_bytes(((parsec_device_gpu_module_t *)dev)->memory, T);
+        if( 0 != have && have < target_bytes ) {
+            fprintf(stderr, "The device buffer of a tile of F has %zu bytes, %zu needed\n", have, target_bytes);
+            return -1;
+        }
+    }
+#endif
+    hicma_update_tile_nb_elts(copy, gpu_task, target_bytes);
+    return 0;
+}
+
 #endif /* PARSEC_HAVE_DEV_CUDA_SUPPORT || PARSEC_HAVE_DEV_HIP_SUPPORT */
 
 /* Host buffers replaced by an FP64 promotion. Freeing pinned memory

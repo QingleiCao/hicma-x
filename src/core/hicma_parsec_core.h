@@ -757,6 +757,27 @@ int hicma_parsec_core_widen_tile_gpu(parsec_tiled_matrix_t *descA,
                                      void *T, int m, int n);
 
 /**
+ * @brief Give a tile that a GPU task is about to overwrite the size of its new
+ *        storage precision (iterative refinement, --ir_gpu_direct 1)
+ *
+ * The task's custom stage-in (hicma_gpu_stage_in) has made the device buffer
+ * at least as large as the span set before the taskpool; this checks it and
+ * records the size that the task writes, so that the copy back to the host
+ * and every later stage-in move that many bytes.
+ *
+ * @param[in] descA Matrix descriptor
+ * @param[in] gpu_task GPU task
+ * @param[in] copy Data copy of the flow (data_out of the task)
+ * @param[in] T Device pointer of the tile
+ * @param[in] fp32 1 if the tile is written in FP32, 0 in FP64
+ * @return 0 on success, -1 if the device buffer is too small
+ */
+int hicma_parsec_core_ir_build_tile_gpu(parsec_tiled_matrix_t *descA,
+                                        parsec_gpu_task_t *gpu_task,
+                                        parsec_data_copy_t *copy,
+                                        void *T, int fp32);
+
+/**
  * @brief GPU implementation of GEMM with dense C, low-rank A, dense B
  * 
  * @param[in] descA Matrix descriptor
