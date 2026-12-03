@@ -342,16 +342,17 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
         }
     }
 
-    /* Step 11: Convert double precision to single precision for mixed precision operations */
+    /* Step 11: Convert double precision to single precision for mixed precision operations
+     * (not when the refinement has built dcAd on the GPU in its storage precisions) */
 #if !GENOMICS
-    if( params->kind_of_cholesky == DENSE_MP_BAND
+    if( !params->ir_gpu_prepared && ( params->kind_of_cholesky == DENSE_MP_BAND
             || params->kind_of_cholesky == DENSE_SP_HP_BAND
             || params->kind_of_cholesky == DENSE_TLR_MP
             || params->kind_of_cholesky == DENSE_MP_GPU
             || params->kind_of_cholesky == DENSE_MP_GPU_FP8
             || params->kind_of_cholesky == DENSE_MP_GPU_FP8_ADAPTIVE
             || params->kind_of_cholesky == DENSE_MP_GPU_FP8_SP
-      ) {
+      ) ) {
         SYNC_TIME_START();
         hicma_parsec_convert_d2s( parsec, data, params);
         SYNC_TIME_PRINT(params->rank, ("Convert D2S\n"));
@@ -368,8 +369,9 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
     }
 #endif
 
-    /* Step 13: GPU warmup to ensure optimal performance if GPUs are available */
-    if(params->gpus > 0) {
+    /* Step 13: GPU warmup to ensure optimal performance if GPUs are available
+     * (the tiles that the refinement built on the GPU are there already) */
+    if( params->gpus > 0 && !params->ir_gpu_prepared ) {
         parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
         SYNC_TIME_START();
         hicma_parsec_potrf_L_warmup_dense( parsec, A, params );

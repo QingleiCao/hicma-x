@@ -16,9 +16,16 @@
  **/
 
 #include "hicma_parsec_ir.h"
+#include "hicma_parsec_ir_gpu.h"
 #include <cblas.h>
 #include <lapacke.h>
 #include <float.h>
+
+/* ir_prep_gpu.jdf */
+int hicma_parsec_ir_prep_gpu(parsec_context_t *parsec, parsec_tiled_matrix_t *A, parsec_tiled_matrix_t *F,
+                             hicma_parsec_params_t *params, hicma_ir_gpu_t *g, int mode,
+                             double mu, double cu, int scale);
+enum { IR_PREP_NORMS = 0, IR_PREP_BUILD = 1, IR_PREP_TOUCH = 2 };
 
 /* Read by the run-time decision GEMM (hicma_parsec_core.c); NULL unless
  * testing_potrf_ir --ir_dump records a factorization */
@@ -68,6 +75,10 @@ void hicma_parsec_ir_print_help(void)
            "  --ir_gpu_s2d           1 (default): the FP32 tiles of the factor are widened to FP64 on the GPU and the\n"
            "                         factor stays there for the solves (one process with GPUs); 0: the factor is\n"
            "                         converted on the host and sent to the GPU again by the first solve\n"
+           "  --ir_gpu_direct        1: everything but the factorization on the GPU without the host: the tile\n"
+           "                         norms, scaling and storage conversion of F from a device copy of A, the solves\n"
+           "                         with the factor as stored (FP32 tiles read in FP32, FP64 arithmetic) and the\n"
+           "                         products with A; the factor is not converted. One process, one GPU (default 0)\n"
            "  --ir_dump PREFIX       rank 0 writes PREFIX.run<run>.txt: tile norms, precision maps, norms of the\n"
            "                         factor's tiles and, in the run-time mode, the GEMMs per tile and precision\n"
            "  --ir_xsave FILE        rank 0 writes the first solution (N doubles)\n"
@@ -90,6 +101,7 @@ int hicma_parsec_ir_parse_args(int *argc, char **argv, hicma_parsec_ir_opts_t *o
         {"ir_stop_slow", 0, &opt->stop_slow}, {"ir_xsave", 2, &opt->xsave}, {"ir_xref", 2, &opt->xref},
         {"ir_lanczos", 0, &opt->lanczos}, {"ir_kappa2", 0, &opt->kappa2}, {"ir_mu", 1, &opt->mu},
         {"ir_dump", 2, &opt->dump}, {"ir_nofactor", 0, &opt->nofactor}, {"ir_gpu_s2d", 0, &opt->gpu_s2d},
+        {"ir_gpu_direct", 0, &opt->gpu_direct},
         {NULL, 0, NULL}
     };
 
@@ -222,6 +234,14 @@ typedef struct {
     double *y;              /* nthreads x N partial products */
 } ir_av_args_t;
 
+static void ir_gpu_or_die(int rc, const char *what)
+{
+    if( 0 != rc ) {
+        fprintf(stderr, "Error: %s on the GPU failed (--ir_gpu_direct 1)\n", what);
+        exit(1);
+    }
+}
+
 /* y += A(m,n) x_n and, below the diagonal, y_n += A(m,n)^T x_m, reading the
  * tile once; the diagonal tile is symmetric with its lower triangle stored */
 static int ir_op_av(parsec_execution_stream_t *es, const parsec_tiled_matrix_t *desc,
@@ -260,6 +280,7 @@ static void ir_av(hicma_parsec_ir_t *ir, const double *in, double *out)
 {
     const int N = ir->N;
     ir->n_av++;
+    if( ir->gpu_direct ) { ir_gpu_or_die(hicma_ir_gpu_av(ir->gpu, in, out), "A*v"); return; }
     if( ir->av_gpu ) { ir_av_gpu(ir, in, out); return; }
     ir_av_args_t args = { .ir = ir, .x = in, .y = ir->avbuf };
     memset(ir->avbuf, 0, (size_t)ir->nthreads * N * sizeof(double));
@@ -306,6 +327,7 @@ static void ir_av_gpu(hicma_parsec_ir_t *ir, const double *in, double *out)
 /* (L L^T)^-1 v with the FP64 factor in dcAd */
 static void ir_llt_solve(hicma_parsec_ir_t *ir, const double *in, double *out)
 {
+    if( ir->gpu_direct ) { ir_gpu_or_die(hicma_ir_gpu_llt_solve(ir->gpu, in, out), "(L L^T)^-1 v"); return; }
     ir_to_gpu_vec(ir, in);
     dplasma_dpotrs(ir->parsec, dplasmaLower, (parsec_tiled_matrix_t *)&ir->data->dcAd, (parsec_tiled_matrix_t *)&ir->dcR);
     ir_from_gpu_vec(ir, out);
@@ -330,6 +352,7 @@ static void ir_minv(hicma_parsec_ir_t *ir, const double *in, double *out)
 /* L^-1 v (trans = 0) or L^-T v (trans = 1) with the FP64 factor in dcAd */
 static void ir_l_solve(hicma_parsec_ir_t *ir, int trans, const double *in, double *out)
 {
+    if( ir->gpu_direct ) { ir_gpu_or_die(hicma_ir_gpu_l_solve(ir->gpu, trans, in, out), "L^-1 v"); return; }
     ir_to_gpu_vec(ir, in);
     dplasma_dtrsm(ir->parsec, dplasmaLeft, dplasmaLower, trans ? dplasmaTrans : dplasmaNoTrans, dplasmaNonUnit, 1.0,
                   (parsec_tiled_matrix_t *)&ir->data->dcAd, (parsec_tiled_matrix_t *)&ir->dcR);
@@ -490,6 +513,10 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
     for( int i = 0; i < opt->nsolvers && NULL == why; i++ )
         if( opt->solvers[i] < 0 || opt->solvers[i] >= IR_NSOLVERS )
             why = "--ir values 0 (one solve), 1 (classic IR), 2 (GMRES-IR) or 3 (PCG-IR)";
+    if( NULL == why && opt->gpu_direct
+        && (opt->gpu_direct != 1 || 1 != params->nodes || 1 != params->gpus || opt->nofactor || opt->probe > 0
+            || NULL != opt->dump) )
+        why = "one process with one GPU, and no --ir_nofactor, --ir_probe or --ir_dump, with --ir_gpu_direct 1";
     if( NULL == why && opt->nofactor && (opt->nofactor != 1 || 1 != opt->nsolvers || 3 != opt->solvers[0] || opt->shift > 0.0) )
         why = "--ir 3 alone and no --ir_shift with --ir_nofactor 1 (its preconditioner is the diagonal of A)";
 #endif
@@ -595,6 +622,27 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
         ir->d[i] = sqrt(ir->d[i]);
     }
 
+    ir->gpu_direct = ir->opt.gpu_direct;
+    if( ir->gpu_direct ) {
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+        int native = -1;
+        for( int i = 0; i < (int)parsec_nb_devices && native < 0; i++ ) {
+            parsec_device_module_t *dev = parsec_mca_device_get(i);
+            if( NULL == dev || !PARSEC_DEV_IS_GPU(dev->type) ) continue;
+            ir->gpu_dev = i;
+            native = ((parsec_device_cuda_module_t *)dev)->cuda_index;   /* hip_index on HIP (hicma_parsec_hip_cuda.h) */
+        }
+        if( native < 0 || 0 != hicma_ir_gpu_create(&ir->gpu, native, N, ir->NB, NT, ir->d) ) {
+            fprintf(stderr, "Error: --ir_gpu_direct 1 could not set up the GPU\n");
+            exit(1);
+        }
+        params->ir_gpu_prepared = 1;
+#else
+        fprintf(stderr, "Error: --ir_gpu_direct 1 needs a build with CUDA or HIP\n");
+        exit(1);
+#endif
+    }
+
     /* ||A||_inf = ||A||_1 and ||D^-1 A D^-1||_1 */
     ir_op_args_t args = { .ir = ir };
     args.colA = calloc((size_t)ir->nthreads * 2 * N, sizeof(double));
@@ -644,6 +692,17 @@ static void ir_restore(hicma_parsec_ir_t *ir)
     dplasma_dlacpy(ir->parsec, dplasmaLower, (parsec_tiled_matrix_t *)&ir->dcAir, A);
 }
 
+/* --ir_gpu_direct: each run starts from A on the host, as the FP64 solver and
+ * the second version do. A task that writes each tile of the host copy of A
+ * (and changes nothing) makes the copy on the GPU older, so the next read on
+ * the GPU transfers A again. */
+static int ir_op_touch(parsec_execution_stream_t *es, const parsec_tiled_matrix_t *desc,
+                       void *data, int uplo, int m, int n, void *op_args)
+{
+    (void)es; (void)desc; (void)data; (void)uplo; (void)m; (void)n; (void)op_args;
+    return 0;
+}
+
 static int ir_cmp_double(const void *a, const void *b)
 {
     double x = *(const double *)a, y = *(const double *)b;
@@ -660,10 +719,22 @@ static void ir_preprocess(hicma_parsec_ir_t *ir, int first)
     ir->mu = ir->opt.scale ? (ir->opt.mu > 0.0 ? ir->opt.mu : IR_THETA * IR_XMAX) / (1.0 + ir->c * ir->u_eff) : 1.0;
     if( !ir->opt.scale && 0.0 == ir->c && !norms_changed ) return;
 
-    ir_op_args_t args = { .ir = ir, .mu = ir->mu, .cu = ir->c * ir->u_eff, .scale = ir->opt.scale };
-    memset(p->norm_tile, 0, (size_t)NT * NT * sizeof(double));
-    parsec_apply(ir->parsec, PARSEC_MATRIX_LOWER, (parsec_tiled_matrix_t *)&ir->data->dcAd, ir_op_preprocess, &args);
-    MPI_Allreduce(MPI_IN_PLACE, p->norm_tile, NT * NT, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    if( ir->gpu_direct ) {
+        /* the norms of F's tiles from the device copy of A; F itself is built
+         * once the decisions are known (ir_build_gpu) */
+        parsec_tiled_matrix_t *Air = (parsec_tiled_matrix_t *)&ir->dcAir;
+        if( 0 != hicma_parsec_ir_prep_gpu(ir->parsec, Air, Air, p, ir->gpu, IR_PREP_NORMS, ir->mu, ir->c * ir->u_eff,
+                                          ir->opt.scale)
+            || 0 != hicma_ir_gpu_get_norms(ir->gpu, p->norm_tile) ) {
+            fprintf(stderr, "Error: the tile norms of F could not be computed on the GPU (--ir_gpu_direct 1)\n");
+            exit(1);
+        }
+    } else {
+        ir_op_args_t args = { .ir = ir, .mu = ir->mu, .cu = ir->c * ir->u_eff, .scale = ir->opt.scale };
+        memset(p->norm_tile, 0, (size_t)NT * NT * sizeof(double));
+        parsec_apply(ir->parsec, PARSEC_MATRIX_LOWER, (parsec_tiled_matrix_t *)&ir->data->dcAd, ir_op_preprocess, &args);
+        MPI_Allreduce(MPI_IN_PLACE, p->norm_tile, NT * NT, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    }
     double sq = 0.0;
     for( int n = 0; n < NT; n++ )
         for( int m = n; m < NT; m++ ) {
@@ -689,6 +760,88 @@ static void ir_preprocess(hicma_parsec_ir_t *ir, int first)
     }
 }
 
+/* --ir_gpu_direct: F into dcAd on the GPU from the device copy of A, each
+ * tile in its storage precision (what ir_restore, ir_preprocess and the
+ * conversion to FP32 of the pre-analysis do on the host) */
+static void ir_build_gpu(hicma_parsec_ir_t *ir)
+{
+    hicma_parsec_params_t *p = ir->params;
+    parsec_tiled_matrix_t *A = (parsec_tiled_matrix_t *)&ir->data->dcAd;
+    parsec_data_collection_t *dc = (parsec_data_collection_t *)A;
+    const int NT = ir->NT;
+    for( int n = 0; n < NT; n++ )
+        for( int m = n; m < NT; m++ ) {
+            const uint16_t d = p->decisions[n * NT + m];
+            const int fp32 = m != n && (DENSE_SP == d || DENSE_HP == d || DENSE_FP8 == d);
+            dc->data_of(dc, m, n)->span = (size_t)A->mb * A->nb * (fp32 ? sizeof(float) : sizeof(double));
+        }
+    if( NULL != p->tile_host_bytes )      /* the host tiles stay FP64-sized */
+        memset(p->tile_host_bytes, 0, (size_t)p->MT * p->NT * sizeof(size_t));
+    if( 0 != hicma_parsec_ir_prep_gpu(ir->parsec, (parsec_tiled_matrix_t *)&ir->dcAir, A, p, ir->gpu, IR_PREP_BUILD,
+                                      ir->mu, ir->c * ir->u_eff, ir->opt.scale) ) {
+        fprintf(stderr, "Error: F could not be built on the GPU (--ir_gpu_direct 1)\n");
+        exit(1);
+    }
+}
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+/* Device pointers of the lower tiles of M where the GPU holds their current
+ * version; returns the number of tiles it does not hold */
+static int ir_gpu_table(hicma_parsec_ir_t *ir, parsec_tiled_matrix_t *M, void **ptr, int *f32)
+{
+    parsec_data_collection_t *dc = (parsec_data_collection_t *)M;
+    const int NT = ir->NT;
+    const size_t fp64_bytes = (size_t)M->mb * M->nb * sizeof(double);
+    int missing = 0;
+    for( int n = 0; n < NT; n++ )
+        for( int m = n; m < NT; m++ ) {
+            const size_t t = (size_t)n * NT + m;
+            parsec_data_t *o = dc->data_of(dc, m, n);
+            parsec_data_copy_t *gc = PARSEC_DATA_GET_COPY(o, ir->gpu_dev), *cc = PARSEC_DATA_GET_COPY(o, 0);
+            const int ok = NULL != gc && NULL != gc->device_private
+                && PARSEC_DATA_COHERENCY_INVALID != gc->coherency_state
+                && PARSEC_DATA_STATUS_UNDER_TRANSFER != gc->data_transfer_status
+                && (NULL == cc || gc->version >= cc->version);
+            ptr[t] = ok ? gc->device_private : NULL;
+            f32[t] = o->span < fp64_bytes;
+            missing += !ok;
+        }
+    return missing;
+}
+#endif
+
+/* --ir_gpu_direct: the solves read the factor and A where the GPU holds them.
+ * Tiles it does not hold (evicted under memory pressure) are staged first. */
+static void ir_gpu_tables(hicma_parsec_ir_t *ir)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    const size_t tb = (size_t)ir->NT * ir->NT;
+    void **ptr = calloc(tb, sizeof(void *));
+    int *f32 = calloc(tb, sizeof(int));
+    parsec_tiled_matrix_t *mats[2] = { (parsec_tiled_matrix_t *)&ir->data->dcAd, (parsec_tiled_matrix_t *)&ir->dcAir };
+    for( int w = 0; w < 2; w++ ) {
+        int missing = ir_gpu_table(ir, mats[w], ptr, f32);
+        if( missing > 0 ) {
+            if( 0 == ir->rank )
+                printf("IR gpu_direct: %d tiles of %s are not on the GPU; staging them\n", missing, w ? "A" : "the factor");
+            if( 0 != hicma_parsec_ir_prep_gpu(ir->parsec, mats[w], mats[w], ir->params, ir->gpu, IR_PREP_TOUCH, 0.0, 0.0, 0) )
+                missing = -1;
+            else
+                missing = ir_gpu_table(ir, mats[w], ptr, f32);
+        }
+        if( 0 != missing ) {
+            fprintf(stderr, "Error: the GPU does not hold every tile of %s (--ir_gpu_direct 1)\n", w ? "A" : "the factor");
+            exit(1);
+        }
+        if( 1 == w ) memset(f32, 0, tb * sizeof(int));
+        ir_gpu_or_die(hicma_ir_gpu_set_tiles(ir->gpu, w, ptr, f32), "the tile tables");
+    }
+    free(ptr); free(f32);
+#else
+    (void)ir;
+#endif
+}
+
 int hicma_parsec_ir_factorize(hicma_parsec_ir_t *ir, starsh_params_t *params_kernel,
                               hicma_parsec_matrix_analysis_t *analysis, int run)
 {
@@ -696,7 +849,7 @@ int hicma_parsec_ir_factorize(hicma_parsec_ir_t *ir, starsh_params_t *params_ker
     const int NT = ir->NT;
     double c = ir->u_eff > 0.0 ? ir->opt.shift : 0.0, t;
 
-    if( run > 0 ) ir->t_copyA = 0.0;
+    if( run > 0 || ir->gpu_direct ) ir->t_copyA = 0.0;
     ir->t_preproc = ir->t_pre = ir->t_factor = 0.0;
     ir->attempts = 0; ir->factor_fp64 = 0; ir->breakdown = 0;
 
@@ -707,8 +860,13 @@ int hicma_parsec_ir_factorize(hicma_parsec_ir_t *ir, starsh_params_t *params_ker
         return 0;
     }
 
+    if( ir->gpu_direct && run > 0 ) {
+        t = ir_now();
+        parsec_apply(ir->parsec, PARSEC_MATRIX_LOWER, (parsec_tiled_matrix_t *)&ir->dcAir, ir_op_touch, NULL);
+        ir->t_copyA += ir_now() - t;
+    }
     for( ;; ) {
-        if( run > 0 || ir->attempts > 0 ) {
+        if( !ir->gpu_direct && (run > 0 || ir->attempts > 0) ) {
             t = ir_now(); ir_restore(ir); ir->t_copyA += ir_now() - t;
         }
         ir->c = c;
@@ -720,6 +878,9 @@ int hicma_parsec_ir_factorize(hicma_parsec_ir_t *ir, starsh_params_t *params_ker
         ir->normF_global = p->norm_global;
         t = ir_now(); hicma_parsec_matrix_pre_analysis(ir->parsec, ir->data, p, params_kernel, analysis); ir->t_pre += ir_now() - t;
         memcpy(ir->decisions_pre, p->decisions, (size_t)p->MT * NT * sizeof(uint16_t));
+        /* --ir_gpu_direct: F is built on the GPU once the decisions are known;
+         * timed as the copy of A, which it replaces */
+        if( ir->gpu_direct ) { t = ir_now(); ir_build_gpu(ir); ir->t_copyA += ir_now() - t; }
         if( NULL != ir->rec.count[0] ) {
             for( int i = 0; i < 4; i++ ) {
                 memset(ir->rec.count[i], 0, (size_t)p->MT * NT * sizeof(long));
@@ -1292,7 +1453,11 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
         MPI_Allreduce(MPI_IN_PLACE, &nondp, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
         double t = ir_now();
         ir->s2d_gpu = 0;
-        if( nondp ) {
+        if( ir->gpu_direct ) {
+            /* no conversion: the solves read the tiles as stored, on the GPU */
+            ir_gpu_tables(ir);
+            ir->s2d_gpu = 2;
+        } else if( nondp ) {
             /* On the GPU when possible: the factor is widened where it is and
              * stays on the device for the solves. Otherwise on the host, which
              * brings the factor back and has the solves send it again. */
@@ -1393,6 +1558,7 @@ void hicma_parsec_ir_fini(hicma_parsec_ir_t *ir)
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if( ir->dcAir_pinned ) cudaHostUnregister(ir->dcAir.mat);
 #endif
+    hicma_ir_gpu_destroy(ir->gpu);
     parsec_data_free(ir->dcAir.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&ir->dcAir);
     free(ir->d); free(ir->b); free(ir->xtrue); free(ir->x); free(ir->r); free(ir->dv); free(ir->w); free(ir->tmp);
