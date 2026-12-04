@@ -959,6 +959,12 @@ V100:
   - each run starts from A on the host: a no-op host task over the copy of A makes the GPU copy older, so the norms task transfers A again. The FP64 solver pays the same transfer in its pre-analysis.
   - Check on methane's A100 (`code/run/direct` in the paper repository; 7 cases, 3 matrices at N = 20480 and 4 at N = 30720, FP64, FP16, AP and RAP, all three solvers), each with 0 and 1 from the same binary: shift, attempts, tile precisions and GEMM counts are equal in every case; steps, inner iterations and operator applications are equal except one PCG-IR run of 216 iterations that needs 220 (rounding order); backward errors differ by at most a factor 1.33.
   - The same runs at N = 30720, nugget 1e-1 (A100 on PCIe 3 x8, about 7 GB/s): AP 1e-6 classic IR from 2.01 s to 1.36 s, RAP 1e-6 from 1.95 s to 1.31 s, FP64 1.66 s with either path. The transfer of A (0.64 s) is now the largest phase after the factorization. Timings on the V100 and H100 are the x2g campaign.
+  - Timings on the V100 (leconte) and H100 (hexane), x2g campaign (paper repository `code/run/x2g`; six samples per case, medians; FP64 pays the same transfer of A, 0.37 s on the H100 and 0.63 s on the V100 at N = 40960):
+    - N = 40960, nugget 1e-1: best mixed 0.39 of the FP64 time on the V100 (uniform FP16), all eight strategies faster; 0.70 on the H100 (FP16), seven of eight faster (second version: 0.79 and 3.16). N = 30720: 0.46 and 0.80, eight and six faster;
+    - nugget 1e-5 with the shift given: five strategies faster on the V100 at N = 40960 (RAP 1e-8 0.74 without a shift, FP16 3.02 with one), none on the H100 (best 1.14);
+    - held-out matrix, nugget 1e-3: RAP 1e-6 is the fastest strategy at N = 30720 and 40960 on both GPUs;
+    - H100 tile sweep: at NB = 512 every mixed strategy is slower than FP64, at NB = 2048 every one is faster;
+    - what the host still does (precision decisions, build of F beyond the transfer) costs 0.01 to 0.02 s at N = 40960; the factorization saves 2.5 s (V100) and 0.3 s (H100) for RAP 1e-6.
 - **What would close the gap** (plan stage C):
   - a triangular solve that reads each tile in its storage precision on the GPU, which removes the conversion back and the re-send;
   - fewer, larger tasks per refinement iteration.
