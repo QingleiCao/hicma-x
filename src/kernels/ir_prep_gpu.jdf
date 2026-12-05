@@ -12,7 +12,13 @@ extern "C" %{
  * - IR_PREP_TOUCH: the tiles of descA staged on the device (nothing computed),
  *   for the solves that read them there.
  *
- * One process with one GPU (hicma_parsec_ir checks).
+ * One process. With several GPUs, the evaluate function places each task:
+ * IR_PREP_NORMS and IR_PREP_BUILD on the GPU of the tile in the factorization
+ * (hicma_parsec_gpu_of_tile), so that A moves to all GPUs at once and each
+ * tile of F is built where the factorization reads it; IR_PREP_TOUCH on the
+ * GPU of the refinement (`dev`), where the solves read the tiles. The kernels
+ * of the first two read and write the device arrays of `g` on the GPU of the
+ * refinement through peer access.
  */
 #include "hicma_parsec.h"
 #include "hicma_parsec_ir_gpu.h"
@@ -34,6 +40,9 @@ static inline int ir_prep_fp32(const uint16_t *decisions, int lmt, int m, int n)
 }
 
 static int ir_prep_failed = 0;
+
+/* The GPU of the task: own[n * lmt + m] (PaRSEC device indices) */
+static parsec_hook_return_t ir_prep_on_dev(const parsec_task_t *this_task);
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
 /* F is built for the factorization, which reads it on the GPU: no copy back
@@ -58,6 +67,7 @@ mode          [ type = "int" ]
 mu            [ type = "double" ]
 cu            [ type = "double" ]
 scale         [ type = "int" ]
+own           [ type = "int *" ]
 
 Prep(m, n)
 
@@ -70,7 +80,7 @@ READ A <- descA(m, n)
 RW   F <- (1 == mode) ? descF(m, n) : NULL
        -> (1 == mode) ? descF(m, n)
 
-BODY [type=CUDA stage_in=hicma_gpu_stage_in]
+BODY [type=CUDA stage_in=hicma_gpu_stage_in evaluate=ir_prep_on_dev]
 {
     const int rows = (m == descA->lmt - 1) ? descA->m - m * descA->mb : descA->mb;
     const int cols = (n == descA->lnt - 1) ? descA->n - n * descA->nb : descA->nb;
@@ -89,7 +99,7 @@ BODY [type=CUDA stage_in=hicma_gpu_stage_in]
 }
 END
 
-BODY [type=HIP stage_in=hicma_gpu_stage_in]
+BODY [type=HIP stage_in=hicma_gpu_stage_in evaluate=ir_prep_on_dev]
 {
     const int rows = (m == descA->lmt - 1) ? descA->m - m * descA->mb : descA->mb;
     const int cols = (n == descA->lnt - 1) ? descA->n - n * descA->nb : descA->nb;
@@ -110,6 +120,17 @@ END
 
 extern "C" %{
 
+static parsec_hook_return_t ir_prep_on_dev(const parsec_task_t *this_task)
+{
+    const parsec_ir_prep_gpu_taskpool_t *tp = (const parsec_ir_prep_gpu_taskpool_t *)this_task->taskpool;
+    const __parsec_ir_prep_gpu_Prep_task_t *t = (const __parsec_ir_prep_gpu_Prep_task_t *)this_task;
+    const int m = t->locals.m.value, n = t->locals.n.value;
+    parsec_device_module_t *d = parsec_mca_device_get(tp->_g_own[(size_t)n * tp->_g_descA->lmt + m]);
+    if( NULL == d || !PARSEC_DEV_IS_GPU(d->type) ) return PARSEC_HOOK_RETURN_NEXT;
+    ((parsec_task_t *)this_task)->selected_device = d;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
 /**
  * @brief Run the tasks of ir_prep_gpu.jdf in one mode
  *
@@ -121,15 +142,27 @@ extern "C" %{
  * @param [in] g:        device arrays of the refinement
  * @param [in] mode:     0 norms, 1 build, 2 touch
  * @param [in] mu, cu, scale: F = mu*(D^-1 A D^-1 + cu I) if scale, else A + cu diag(A)
+ * @param [in] dev:      PaRSEC device index of the GPU of the refinement (IR_PREP_TOUCH; the
+ *                       other modes run on the GPU of each tile in the factorization)
  * @return 0 on success, -1 if a task failed
  */
 int hicma_parsec_ir_prep_gpu(parsec_context_t *parsec, parsec_tiled_matrix_t *A, parsec_tiled_matrix_t *F,
                              hicma_parsec_params_t *params, hicma_ir_gpu_t *g, int mode,
-                             double mu, double cu, int scale)
+                             double mu, double cu, int scale, int dev)
 {
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    parsec_ir_prep_gpu_taskpool_t *tp = parsec_ir_prep_gpu_new(A, F, params->decisions, g, mode, mu, cu, scale);
-    if( NULL == tp ) return -1;
+    const int lmt = A->lmt;
+    int *own = malloc((size_t)lmt * lmt * sizeof(int)), *dev_index = NULL, nb = 0;
+    if( NULL == own ) return -1;
+    hicma_parsec_find_cuda_devices(&dev_index, &nb);
+    for( int n = 0; n < lmt; n++ )
+        for( int m = n; m < lmt; m++ ) {
+            int k = (IR_PREP_TOUCH == mode || nb < 2) ? -1 : hicma_parsec_gpu_of_tile(m, n, params);
+            own[(size_t)n * lmt + m] = (k >= 0 && k < nb) ? dev_index[k] : dev;
+        }
+    free(dev_index);
+    parsec_ir_prep_gpu_taskpool_t *tp = parsec_ir_prep_gpu_new(A, F, params->decisions, g, mode, mu, cu, scale, own);
+    if( NULL == tp ) { free(own); return -1; }
     parsec_add2arena(&tp->arenas_datatypes[PARSEC_ir_prep_gpu_DEFAULT_ADT_IDX],
                      parsec_datatype_double_t, PARSEC_MATRIX_FULL,
                      1, A->mb, A->nb, A->mb,
@@ -140,9 +173,10 @@ int hicma_parsec_ir_prep_gpu(parsec_context_t *parsec, parsec_tiled_matrix_t *A,
     parsec_context_wait(parsec);
     parsec_del2arena(&tp->arenas_datatypes[PARSEC_ir_prep_gpu_DEFAULT_ADT_IDX]);
     parsec_taskpool_free((parsec_taskpool_t *)tp);
+    free(own);
     return ir_prep_failed ? -1 : 0;
 #else
-    (void)parsec; (void)A; (void)F; (void)params; (void)g; (void)mode; (void)mu; (void)cu; (void)scale;
+    (void)parsec; (void)A; (void)F; (void)params; (void)g; (void)mode; (void)mu; (void)cu; (void)scale; (void)dev;
     return -1;
 #endif
 }
