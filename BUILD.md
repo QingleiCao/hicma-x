@@ -7,8 +7,8 @@ How to build, test and install HiCMA-X (formerly HiCMA-PaRSEC), a library of til
 1. [Prerequisites](#prerequisites)
 2. [Quick Start](#quick-start)
 3. [Build Options](#build-options)
-4. [Build Methods](#build-methods)
-5. [Platform-Specific Instructions](#platform-specific-instructions)
+4. [Troubleshooting](#troubleshooting)
+5. [Machine install scripts (Frontier, Alps, Leonardo, ...)](#6-system-specific-issues)
 
 ## Prerequisites
 
@@ -104,6 +104,15 @@ HiCMA-X against it. The reference BLAS is slow; prefer OpenBLAS or MKL.
 ./scripts/build_release.sh --cuda
 
 ```
+
+#### GB200 (Grace + Blackwell)
+
+`scripts/install_gb200.sh` builds HiCMA-X on a GB200 node with CUDA 13.1 for
+compute capability 10.0 (`-DCMAKE_CUDA_ARCHITECTURES=100a`), with a sequential
+OpenBLAS for the Arm host. `--mx_format` needs that compute capability and
+CUDA 12.9 or newer (tested with cuBLAS 13.1 and 13.2, those of CUDA 13.0.2
+and 13.1; a cuBLASLt without the block-scaled GEMMs is refused at start-up); `--gemm_sp bf16x9` needs
+cuBLAS 13. Older toolkits build without them.
 
 #### Using CMake Presets
 

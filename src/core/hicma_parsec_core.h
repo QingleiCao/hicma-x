@@ -568,6 +568,22 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
                                       double *C, int ldc);
 
 /**
+ * @brief Compute type of an FP32 GEMM for --gemm_sp (hicma_gemm_sp_t)
+ *
+ * A macro, so that it also builds on HIP, where the compute types are data
+ * types (hicma_parsec_hip_cuda.h). bf16x9 exists with cuBLAS 13 only and is
+ * refused at start-up otherwise, on HIP too.
+ */
+#if defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
+#define hicma_gemm_sp_compute_type(sp) \
+    (HICMA_GEMM_SP_BF16X9 == (sp) ? CUBLAS_COMPUTE_32F_EMULATED_16BFX9 : \
+     HICMA_GEMM_SP_TF32 == (sp) ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F)
+#else
+#define hicma_gemm_sp_compute_type(sp) \
+    (HICMA_GEMM_SP_TF32 == (sp) ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F)
+#endif
+
+/**
  * @brief GPU implementation of single precision GEMM
  * 
  * @param[in] handle cuBLAS handle
@@ -584,7 +600,7 @@ cublasStatus_t hicma_parsec_dgemm_gpu(cublasHandle_t handle,
  * @param[in] beta Scalar multiplier
  * @param[out] C Result matrix
  * @param[in] ldc Leading dimension of C
- * @param[in] tf32 1: TF32 tensor cores (--gemm_sp tf32), 0: FP32
+ * @param[in] sp --gemm_sp: FP32, TF32 on the tensor cores, or FP32 emulated by 3 x BF16
  * @return cuBLAS status
  */
 cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
@@ -595,7 +611,7 @@ cublasStatus_t hicma_parsec_sgemm_gpu(cublasHandle_t handle,
                                       const float *B, int ldb,
                                       const float *beta,
                                       float *C, int ldc,
-                                      int tf32);
+                                      hicma_gemm_sp_t sp);
 
 /**
  * @brief GPU implementation of Cholesky factorization (POTRF)
@@ -698,6 +714,21 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_gpu(parsec_tiled_matrix_t* desc
                                                      void *C, void *A, void *B, int m, int n, int k,
                                                      int Crank, int Arank, int Brank);
 
+/**
+ * @brief Read a {norm, precision} record from the host copy of its data
+ *
+ * Pins the host copy of copy->original as a reader for the read, and copies
+ * the record only when that host copy is valid (not INVALID, no transfer in
+ * flight) and has the version of `copy`. A record received in GPU memory
+ * (mpi_gpu_aware with receives in GPU memory, and a record that PaRSEC does
+ * not carry in the activation message) has no such host copy.
+ *
+ * @param[in]  copy The data copy the caller reads (any device)
+ * @param[out] meta The record, when the function returns 1
+ * @return 1 when *meta was filled, 0 when the caller has to read the device
+ */
+int hicma_norm_meta_from_host(parsec_data_copy_t *copy, hicma_tile_meta_t *meta);
+
 void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu(void *this_task_,
                                                                       parsec_tiled_matrix_t* descA,
                                                                       hicma_parsec_params_t *params_tlr,
@@ -721,6 +752,53 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu(void *this
  */
 int hicma_gpu_stage_in(parsec_gpu_task_t *gtask, uint32_t flow_mask,
                        parsec_gpu_exec_stream_t *gpu_stream);
+
+/**
+ * @brief Widen an FP32-stored dense tile to FP64 on the GPU
+ *
+ * Allocates an FP64 buffer on the device, converts the FP32 content of the
+ * tile's device copy into it, releases the FP32 buffer and records the new
+ * size of the tile. The caller is a GPU task with the tile as an RW flow; the
+ * FP64 copy on the device becomes the current version of the tile.
+ *
+ * @param[in] descA Matrix descriptor
+ * @param[in] cuda_device GPU device of the task
+ * @param[in] gpu_task GPU task
+ * @param[in] cuda_stream Execution stream of the task
+ * @param[in] copy Data copy of the flow (data_out of the task)
+ * @param[in] T Device pointer of the tile
+ * @param[in] m Row index of the tile
+ * @param[in] n Column index of the tile
+ * @return 0 on success, -1 if no FP64 buffer could be allocated on the device
+ *         (the tile is then unchanged)
+ */
+int hicma_parsec_core_widen_tile_gpu(parsec_tiled_matrix_t *descA,
+                                     parsec_device_cuda_module_t *cuda_device,
+                                     parsec_gpu_task_t *gpu_task,
+                                     parsec_cuda_exec_stream_t *cuda_stream,
+                                     parsec_data_copy_t *copy,
+                                     void *T, int m, int n);
+
+/**
+ * @brief Give a tile that a GPU task is about to overwrite the size of its new
+ *        storage precision (iterative refinement, --ir_gpu_direct 1)
+ *
+ * The task's custom stage-in (hicma_gpu_stage_in) has made the device buffer
+ * at least as large as the span set before the taskpool; this checks it and
+ * records the size that the task writes, so that the copy back to the host
+ * and every later stage-in move that many bytes.
+ *
+ * @param[in] descA Matrix descriptor
+ * @param[in] gpu_task GPU task
+ * @param[in] copy Data copy of the flow (data_out of the task)
+ * @param[in] T Device pointer of the tile
+ * @param[in] fp32 1 if the tile is written in FP32, 0 in FP64
+ * @return 0 on success, -1 if the device buffer is too small
+ */
+int hicma_parsec_core_ir_build_tile_gpu(parsec_tiled_matrix_t *descA,
+                                        parsec_gpu_task_t *gpu_task,
+                                        parsec_data_copy_t *copy,
+                                        void *T, int fp32);
 
 /**
  * @brief GPU implementation of GEMM with dense C, low-rank A, dense B
