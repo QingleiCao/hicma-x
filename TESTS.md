@@ -538,19 +538,24 @@ factorization's predicted energy fits the budget:
     every off-diagonal tile in FP8 (not positive definite at diagonal tile
     2), so the uniform E8 run stops early and its energy (111 J) is not a
     calibration. Planned runs with it were up to 15 % over the prediction
-    where 30 to 40 % of the GEMMs were FP8; a least-squares fit to the
-    completed FP8 runs puts E8 at 137 J, against 166 J for uniform FP16.
-    Where the all-FP8 run fails, use `--fp8 0`. A very low budget can likewise choose a tolerance at
-    which the factorization fails (budget 0.25: tolerance 0.16).
+    where 30 to 40 % of the GEMMs were FP8, and at budgets 0.35 and 0.45
+    the median was over the budget itself, by 0.9 to 8.9 % (kinds 8 and
+    9). A least-squares fit to the completed FP8 runs puts E8 at 137 J,
+    against 166 J for uniform FP16. Where the all-FP8 run fails, use
+    `--fp8 0`. A very low budget can likewise choose a tolerance at which
+    the factorization fails (budget 0.25: tolerance 0.16).
   - Kind 9: plans from a kind 9 calibration and from the kind 8 one chose
-    nearly the same tolerances (6.5e-4 and 6.1e-4 at 0.45), and the kind 8
-    one predicted within -1 to +3 %.
-- These runs last 0.4 to 3 s, and single runs vary by up to 10 %: keep the
-  margin. Other processes on the same GPU or CPU packages count in the
-  measured energy and make both the calibration and the run unreliable. The
-  calibration is only valid at the same N, NB, GPUs and node type: scaled
-  with N^3 from 40960 to 61440 it was 2 to 4 % high for FP64 and FP32 but
-  28 % high for FP16, whose fixed costs weigh more in a shorter run.
+    nearly the same tolerances (6.5e-4 and 6.1e-4 at 0.45). At budgets
+    0.45, 0.65 and 0.85, the median was +0.6 to +3.1 % of the prediction
+    with the kind 8 calibration and -6.7 to +8.5 % with kind 9's own:
+    within the run-to-run variation below, the two did equally well.
+- These runs last 0.4 to 3 s, and single runs were up to 13 % from the
+  median of their plan: keep the margin. Other processes on the same GPU
+  or CPU packages count in the measured energy and make both the
+  calibration and the run unreliable. The calibration is only valid at
+  the same N, NB, GPUs and node type: scaled with N^3 from 40960 to 61440
+  it was 2 to 4 % high for FP64 and FP32 but 28 % high for FP16, whose
+  fixed costs weigh more in a shorter run.
 - Not covered: kind 10 (`--adaptive_decision_runtime 1`), whose GEMM shares
   are decided during the factorization, and TLR (low-rank tiles).
 
