@@ -825,6 +825,12 @@ typedef struct hicma_parsec_params_s {
     int energy_enabled;       /**< --energy: read the energy counters (1, default) or not (0); HICMA_ENERGY=0 sets the default to 0 */
     void *energy;             /**< Energy counters (hicma_parsec_energy.c), NULL before hicma_parsec_energy_init and when --energy 0 */
     double energy_joules[3];  /**< GPU, CPU package and DRAM energy (J) of the run time_hicma comes from; -1: not measured */
+    double energy_budget;     /**< --energy_budget: energy (J) the static decisions are planned for; 0: no plan */
+    double energy_margin;     /**< --energy_margin: fraction of the budget kept for the model's error (default 0.05) */
+    char *energy_calibration; /**< --energy_calibration: "E64,E32,E16[,E8]", uniform-precision energies (J) */
+    double energy_cal[4];     /**< The calibration parsed: FP64, FP32, FP16/BF16, FP8 (J); -1: not given */
+    double energy_predicted;  /**< Energy (J) the plan predicts for the chosen tolerance; -1: no plan */
+    double fixedacc_asked;    /**< --fixedacc as given, before --energy_budget loosened it */
 
     /* ========================================================================
      * Memory usage tracking

@@ -399,6 +399,9 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"enable_stochastic_rounding", "Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10", 0, &params->enable_stochastic_rounding},
         {"nruns", "Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse", 0, &params->nruns},
         {"accumulation_fp32", "TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1)", 0, &params->accumulation_fp32},
+        {"energy_budget", "Kinds 8 and 9 with --adaptive_decision 1: energy in joules (the ENERGY(J) total) the factorization may use. The static decisions take the tightest tolerance, no tighter than --fixedacc, whose energy predicted from --energy_calibration fits the budget less --energy_margin. 0 (default): no plan", 1, &params->energy_budget},
+        {"energy_calibration", "With --energy_budget: the ENERGY(J) totals, in joules, of the uniform-precision factorizations at the same N, NB, GPUs and node type, \"E64,E32,E16[,E8]\": kind 8 with --adaptive_decision 0 and every off-diagonal tile in FP64, FP32, FP16 and FP8 (see TESTS.md, \"Energy budget\"); FP8 is needed only when FP8 tiles can occur", 2, &params->energy_calibration},
+        {"energy_margin", "With --energy_budget: fraction of the budget kept for the error of the energy model (default 0.05)", 1, &params->energy_margin},
         {"energy", "Read the GPU, CPU package and DRAM energy counters around every Cholesky and print the ENERGY(J) line: 1 on, 0 off (the R-LO energy columns are then -1); default: on, or off with HICMA_ENERGY=0 in the environment. Rank 0's value is used everywhere", 3, &params->energy_enabled},
         
         // Kernel parameters
@@ -888,6 +891,12 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
         const char *energy_env = getenv("HICMA_ENERGY");
         params->energy_enabled = !(NULL != energy_env && 0 == strcmp(energy_env, "0"));
     }
+    params->energy_budget = 0.0;            // --energy_budget: no plan
+    params->energy_margin = 0.05;
+    params->energy_calibration = NULL;
+    for( int p = 0; p < 4; p++ ) params->energy_cal[p] = -1.0;
+    params->energy_predicted = -1.0;
+    params->fixedacc_asked = -1.0;
 
     /* ===========================================
      * Kernel-specific parameters
@@ -2363,6 +2372,43 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
      * Basic parameter validation
      * =========================================== */
 
+    /* --energy_budget plans the static decisions of kinds 8 and 9 (the model
+     * counts their GEMMs per precision); it needs the calibration */
+    if( params->energy_budget < 0.0 || params->energy_margin < 0.0 || params->energy_margin >= 1.0 ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--energy_budget must be >= 0 and --energy_margin in [0, 1)\n" RESET);
+        }
+        exit(1);
+    }
+    if( params->energy_budget > 0.0 ) {
+        const char *why = NULL;
+        if( DENSE_MP_GPU_FP8 != params->kind_of_cholesky && DENSE_MP_GPU_FP8_SP != params->kind_of_cholesky ) {
+            why = "needs --kind_of_cholesky 8 or 9";
+        } else if( 0 == params->adaptive_decision || 0 != params->adaptive_decision_runtime ) {
+            why = "needs the static decisions: --adaptive_decision 1 without --adaptive_decision_runtime";
+        } else if( !params->energy_enabled ) {
+            why = "needs the energy counters (--energy 1) to report the energy used";
+        } else if( NULL == params->energy_calibration ) {
+            why = "needs --energy_calibration E64,E32,E16[,E8]";
+        } else {
+            char *s = params->energy_calibration, *e;
+            int nb = 0;
+            while( nb < 4 ) {
+                double v = strtod(s, &e);
+                if( e == s || v <= 0.0 ) break;
+                params->energy_cal[nb++] = v;
+                s = e;
+                if( ',' != *s ) break;
+                s++;
+            }
+            if( nb < 3 || '\0' != *s ) why = "--energy_calibration must be three or four positive energies in J, E64,E32,E16[,E8]";
+        }
+        if( NULL != why ) {
+            if( 0 == params->rank ) fprintf(stderr, RED "--energy_budget %g %s\n" RESET, params->energy_budget, why);
+            exit(1);
+        }
+    }
+
     /* --runtime_budget shares a tile's budget among the GEMMs of the run-time
      * decisions: without them it would be ignored */
     if( params->runtime_budget < 0 || params->runtime_budget > 3 ) {
@@ -3437,6 +3483,7 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
     hicma_parsec_free_kernel_time_intervals(params->kernel_time_cpu_intervals, params->kernel_time_cpu_count);
     hicma_parsec_free_kernel_time_intervals(params->kernel_time_gpu_intervals, params->kernel_time_gpu_count);
     free( params->decisions );
+    free( params->energy_calibration );
     free( params->decisions_gemm_last );
     free( params->decisions_gemm_first );
     free( params->budget_used );

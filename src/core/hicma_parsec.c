@@ -615,6 +615,11 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                "average_power= %.1f W (-1: not measured)\n",
                total, energy_joules[HICMA_ENERGY_GPU], energy_joules[HICMA_ENERGY_PKG],
                energy_joules[HICMA_ENERGY_DRAM], power);
+        if( params->energy_budget > 0.0 ) {
+            printf("[****] ENERGY_BUDGET(J) %12.1f : hicma_parsec_cholesky\tpredicted= %.1f measured= %.1f "
+                   "fixedacc= %.3e asked= %.3e (-1: not measured)\n",
+                   params->energy_budget, params->energy_predicted, total, params->fixedacc, params->fixedacc_asked);
+        }
         fflush(stdout);
     }
 

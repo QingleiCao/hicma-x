@@ -44,6 +44,24 @@
   and `energy_env_off_np2` (`HICMA_ENERGY=0`)
   check the layout of the energy columns.
 
+### Energy budget (`--energy_budget`)
+
+- Kinds 8 and 9 with the static decisions (`--adaptive_decision 1`):
+  `--energy_budget <J>` chooses the tightest tolerance, no tighter than
+  `--fixedacc`, whose predicted energy fits the budget less `--energy_margin`
+  (default 5 %). The prediction is the share of the GEMMs in each precision,
+  known from the decisions before the factorization, times the energy of the
+  uniform-precision factorizations given by `--energy_calibration
+  E64,E32,E16[,E8]` (kind 8 runs measured once per node type and size).
+- The plan is made on every rank from the tile norms, without
+  communication. It prints an `Energy plan:` line, and after each
+  factorization an `ENERGY_BUDGET(J)` line with the budget, the predicted
+  and the measured energy. `R-LO` and `--check` use the chosen tolerance.
+- Refused outside kinds 8 and 9 with static decisions, with `--energy 0`, or
+  without the calibration. See TESTS.md, "Energy budget".
+- New CTest and `test_CI.sh` cases `energy_budget_invalid` and
+  `gpu_energy_budget`.
+
 ### Run-time precision decisions (kind 10): norm records from the host copy
 
 - The GPU GEMMs of kind 10 take the `{norm, precision}` records of their
