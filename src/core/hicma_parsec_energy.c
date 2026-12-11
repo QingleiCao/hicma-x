@@ -401,6 +401,39 @@ static double energy_plan_predict(const hicma_parsec_params_t *params, double to
     return e;
 }
 
+/* The tightest tol in [asked, hi] whose prediction is at most target, or -1
+ * if none is. A lower precision is not always cheaper (FP32 GEMMs used more
+ * energy than FP64 ones on an H100), so the prediction need not fall as tol
+ * grows: scan tol from asked to hi in steps of 5 % for the first that fits,
+ * then bisect in the last step. The prediction changes only where a tile's
+ * precision does, so the scan misses at most a fit narrower than one step.
+ * *emin gets the lowest prediction scanned. */
+static double energy_plan_fit(const hicma_parsec_params_t *params, double asked, double hi, double target,
+                              uint16_t *work, double *emin)
+{
+    double shares[HICMA_DECISION_NB_DENSE];
+    const double step = 1.05;
+    double prev = asked, fit = -1.0;
+    *emin = energy_plan_predict(params, asked, work, shares);
+    if( *emin <= target ) return asked;
+    for( double t = asked * step; ; t *= step ) {
+        if( t > hi ) t = hi;
+        double et = energy_plan_predict(params, t, work, shares);
+        if( et <= target ) { fit = t; break; }
+        if( et < *emin ) *emin = et;
+        if( t >= hi ) break;
+        prev = t;
+    }
+    if( fit > 0.0 ) {
+        double lo = prev;
+        while( fit / lo > 1.001 ) {
+            double mid = sqrt(lo * fit);
+            if( energy_plan_predict(params, mid, work, shares) <= target ) fit = mid; else lo = mid;
+        }
+    }
+    return fit;
+}
+
 void hicma_parsec_energy_plan(hicma_parsec_params_t *params)
 {
     static const char *names[HICMA_DECISION_NB_DENSE] = { "FP64", "FP32", "FP16", "FP8" };
@@ -420,38 +453,21 @@ void hicma_parsec_energy_plan(hicma_parsec_params_t *params)
     double tol = asked, e = energy_plan_predict(params, asked, work, shares);
     const char *note = "";
     if( e > target ) {
-        /* A lower precision is not always cheaper (FP32 GEMMs used more energy
-         * than FP64 ones on an H100), so the prediction need not fall as tol
-         * grows: scan tol from asked to hi in steps of 5 % for the first that
-         * fits, then bisect in the last step. The prediction changes only
-         * where a tile's precision does, so the scan misses at most a fit
-         * narrower than one step. With none, take the tightest tol with the
-         * lowest prediction. */
         double hi = 2.0 * params->NT * eps_low;
         if( hi < asked ) hi = asked;
-        const double step = 1.05;
-        double prev = asked, best = asked, emin = e, fit = -1.0;
-        for( double t = asked * step; ; t *= step ) {
-            if( t > hi ) t = hi;
-            double et = energy_plan_predict(params, t, work, shares);
-            if( et <= target ) { fit = t; break; }
-            if( et < emin ) { emin = et; best = t; }
-            if( t >= hi ) break;
-            prev = t;
-        }
-        if( fit > 0.0 ) {
-            double lo = prev;
-            while( fit / lo > 1.001 ) {
-                double mid = sqrt(lo * fit);
-                if( energy_plan_predict(params, mid, work, shares) <= target ) fit = mid; else lo = mid;
-            }
-            tol = fit;
-        } else {
-            tol = best;
-            note = " (no tolerance fits the budget: the lowest prediction)";
+        double emin, emin2;
+        tol = energy_plan_fit(params, asked, hi, target, work, &emin);
+        if( tol < 0.0 ) {
+            /* No tolerance fits. The model is trusted only to the margin, so
+             * take the tightest tol predicted within it of the lowest: a looser
+             * one saves no energy the model can tell, and can lose the
+             * factorization (every GEMM in FP8 where FP8 GEMMs cost as much as
+             * FP16 ones). The scan is the same, so it finds one. */
+            tol = energy_plan_fit(params, asked, hi, emin * (1.0 + params->energy_margin), work, &emin2);
+            note = " (no tolerance fits the budget: the tightest within the margin of the lowest prediction)";
             if( 0 == params->rank )
-                fprintf(stderr, RED "--energy_budget %.1f J: the lowest predicted energy is %.1f J; running at its tolerance\n" RESET,
-                        params->energy_budget, emin);
+                fprintf(stderr, RED "--energy_budget %.1f J: the lowest predicted energy is %.1f J; running at the tightest tolerance predicted within %.1f %% of it\n" RESET,
+                        params->energy_budget, emin, 100.0 * params->energy_margin);
         }
         e = energy_plan_predict(params, tol, work, shares);
     }

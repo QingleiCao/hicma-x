@@ -249,6 +249,14 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
         # the plan ran from the tolerance given, and the check passed
         set_tests_properties(gpu_energy_budget PROPERTIES PASS_REGULAR_EXPRESSION "Energy plan: [^\n]*\\(asked 1\\.000e-10\\).*Check passed")
     endif()
+    # a budget no tolerance fits, with E8 within the margin of E16: the plan
+    # takes the tightest tolerance predicted within the margin of the lowest
+    # prediction, not the one with every GEMM in FP8
+    hicma_add_test(gpu_energy_budget_low 1 ${P} ${G} --kind_of_cholesky 8 --adaptive_decision 1 --fixedacc 1e-10 --energy_budget 10 --energy_calibration 100,50,25,24 --check_tol 1e-2 ${HP_VARIANT})
+    if(TEST gpu_energy_budget_low)
+        set_tests_properties(gpu_energy_budget_low PROPERTIES PASS_REGULAR_EXPRESSION
+            "Energy plan: [^\n]*within the margin[^\n]*FP8 [0-9]?[0-9]\\.[0-9] %.*Check passed")
+    endif()
     # every kind 8 and 9 run prints its share of the GEMMs in each precision,
     # from which completed runs calibrate E8 (TESTS.md, "Energy budget")
     hicma_add_test(gpu_energy_gemms      1 ${P} ${G} --kind_of_cholesky 8 --adaptive_decision 1 ${HP_VARIANT})

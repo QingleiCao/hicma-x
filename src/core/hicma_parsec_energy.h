@@ -68,7 +68,8 @@ void hicma_parsec_energy_fini(hicma_parsec_params_t *params);
  * the uniform-precision factorization in p (--energy_calibration). The plan
  * takes the tightest tolerance, no tighter than --fixedacc, whose prediction
  * is at most the budget less --energy_margin (or, when none fits, the
- * tightest with the lowest prediction), and sets params->fixedacc to it
+ * tightest predicted within --energy_margin of the lowest prediction), and
+ * sets params->fixedacc to it
  * (params->fixedacc_asked keeps the value given, and every --nruns run plans
  * from it). Local and the same on every rank: call where the tile norms are
  * known, before the decisions are made.
