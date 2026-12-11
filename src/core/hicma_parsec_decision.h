@@ -308,6 +308,17 @@ void hicma_parsec_decision_static_gemms(const hicma_parsec_params_t *params, dou
         uint16_t *work, double gemms[HICMA_DECISION_NB_DENSE]);
 
 /**
+ * @brief GEMMs of kinds 8 and 9 per precision of a decision map
+ *
+ * GEMM (m, n, k), k < n, runs in the precision of C(m, n): counts them from
+ * decisions (NT x NT). Local: no communication.
+ *
+ * @param[out] gemms FP64, FP32, FP16/BF16 and FP8 GEMMs
+ */
+void hicma_parsec_decision_count_gemms(const hicma_parsec_params_t *params, const uint16_t *decisions,
+        double gemms[HICMA_DECISION_NB_DENSE]);
+
+/**
  * @brief Precision of one GEMM of the run-time decisions into tile (m, n)
  *
  * norm_update is ||A(m, k)|| * ||A(n, k)||, the size of the GEMM's update.

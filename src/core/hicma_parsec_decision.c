@@ -124,11 +124,18 @@ void hicma_parsec_decision_static_gemms(const hicma_parsec_params_t *params, dou
     if( dplasmaLower == params->uplo && params->decision_fill ) {
         hicma_parsec_decision_fill_in(params, work);
     }
+    hicma_parsec_decision_count_gemms(params, work, gemms);
+}
+
+void hicma_parsec_decision_count_gemms(const hicma_parsec_params_t *params, const uint16_t *decisions,
+        double gemms[HICMA_DECISION_NB_DENSE])
+{
+    const int NT = params->NT;
     for( int p = 0; p < HICMA_DECISION_NB_DENSE; p++ ) gemms[p] = 0.0;
     /* Kinds 8/9: GEMM (m, n, k), k < n, runs in the precision of C(m, n) */
     for( int n = 1; n < NT; n++ ) {
         for( int m = n+1; m < NT; m++ ) {
-            switch( work[n*NT+m] ) {
+            switch( decisions[n*NT+m] ) {
                 case DENSE_DP:  gemms[0] += n; break;
                 case DENSE_SP:  gemms[1] += n; break;
                 case DENSE_HP:  gemms[2] += n; break;
