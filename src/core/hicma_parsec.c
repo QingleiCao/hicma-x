@@ -467,6 +467,11 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                (size_t)params->counter_stride * sizeof(uint64_t));
     }
 
+    /* --runtime_budget 3: every tile starts with its whole error budget */
+    if( NULL != params->budget_used ) {
+        memset(params->budget_used, 0, (size_t)params->MT * params->NT * sizeof(double));
+    }
+
     /* GEMM operands cached by an earlier factorization (or the warmup) are
      * stale: tiles of this one have other values */
     params->operand_cache_epoch++;

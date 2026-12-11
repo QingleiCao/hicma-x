@@ -673,6 +673,7 @@ typedef struct hicma_parsec_params_s {
     int fixedrk;              /**< Fixed rank threshold for HCORE_GEMM recompression */
     int adaptive_decision;    /**< Enable adaptive tile format decisions */
     int adaptive_decision_runtime;    /**< Enable adaptive tile format decisions during runtime */
+    int runtime_budget;       /**< --runtime_budget: how the run-time decisions share a tile's error budget among its GEMMs (0 each the whole budget, 1 each 1/n, 2 each 1/sqrt(n), 3 each an equal share of what the earlier GEMMs left) */
     int adaptive_memory;      /**< Enable adaptive memory allocation: 0=memory allocated once; 1=memory reallocated per tile after precision decision */
     int arena_pinned_memory;  /**< Use pinned host memory for arenas when GPUs are enabled */
     int lookahead;            /**< Lookahead depth */
@@ -800,6 +801,7 @@ typedef struct hicma_parsec_params_s {
     uint16_t *decisions;      /**< Precision decisions for each tile */
     uint16_t *decisions_gemm_last; /**< A*B precision of the last local GEMM for each tile */
     uint16_t *decisions_gemm_first; /**< A*B precision of the GEMM at k == 0 for each tile */
+    double *budget_used;      /**< --runtime_budget 3: error budget the GEMMs into each tile have used so far (NULL otherwise) */
     size_t *tile_host_bytes;  /**< adaptive_memory: bytes of each host tile buffer when not FP64-sized (0 = FP64 size from generation) */
     uint16_t *decisions_storage_final; /**< Final stored precision after POTRF/TRSM for each tile */
     uint16_t *decisions_send; /**< Data conversion decisions for each tile */
