@@ -126,6 +126,13 @@ Runtime precision decision on one GPU (kind 10, needs `N % NB == 0`):
 ./tests/testing_potrf_tlr --N 16384 --NB 1024 --kind_of_problem 2 --gpus 1 --adaptive_decision_runtime 1 --check 1 --check_tol 1e-7
 ```
 
+The same with the error budget of each tile shared among its GEMMs (budget 3,
+a ledger per tile; see `--runtime_budget`):
+
+```bash
+./tests/testing_potrf_tlr --N 16384 --NB 1024 --kind_of_problem 2 --gpus 1 --adaptive_decision_runtime 1 --runtime_budget 3 --check 1 --check_tol 1e-7
+```
+
 3-D RBF mesh (SARS-CoV-2 virus), sparse TLR Cholesky:
 
 ```bash
@@ -475,6 +482,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--adaptive_decision` | int | 0: disabled; ~0: adaptive_decision of each tile's format using norm approach |
 | `--adaptive_decision_runtime` | int | 0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime |
 | `--adaptive_memory` | int | 0: memory allocated once; 1: memory reallocated per tile after precision decision |
+| `--runtime_budget` | int | With `--adaptive_decision_runtime 1`: how the n GEMMs into a tile share its error budget B = fixedacc × ‖A‖_F / NT. 0 (default): each GEMM is held to B, so their errors can add up to nB; 1: each to B/n; 2: each to B/√n; 3: each to an equal share of what the earlier GEMMs into the tile left. 1 and 3 keep the tile within B in the worst case and run more GEMMs in FP64 |
 | `--fp8` | int | FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP) |
 | `--fp8_scaling` | int | FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled |
 | `--mx_format` | string | Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: `none` (default, FP8 E4M3 scaled per tile), `mxfp8` or `nvfp4`; compute capability 10.0 and CUDA 12.9 or newer |

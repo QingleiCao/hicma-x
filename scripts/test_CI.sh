@@ -128,6 +128,9 @@ run potrf_mp_dense_admem    1 $P $COMMON --kind_of_cholesky 1 --band_dense 1000 
 run potrf_band_dp_sp        1 $P $COMMON --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-6
 run potrf_band_dp_sp_sender 1 $P $COMMON --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check_tol 1e-6
 run potrf_runtime_decision  1 $P $COMMON --adaptive_decision_runtime 1 --check_tol 1e-7
+# the n GEMMs into a tile share its error budget: 1/sqrt(n) each, then a ledger per tile
+run potrf_runtime_budget    1 $P $COMMON --adaptive_decision_runtime 1 --runtime_budget 2 --check_tol 1e-7
+run potrf_runtime_ledger    1 $P $COMMON --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 1e-7
 run potrf_sparse_general    1 $P $COMMON --sparse 1
 run potrf_sparse_balance    1 $P $COMMON --sparse 2
 run potrf_autoband_3d       1 $P --N 5400 --NB 540 --fixedacc 1e-8 --maxrank 540 --kind_of_problem 4 --auto_band 1 --check 1 -- -mca runtime_comm_coll_bcast 0
@@ -148,6 +151,7 @@ run lapack_tile_convert_np2 2 ./tests/testing_lapack_tile
 run matrix_sum              1 ./tests/testing_matrix_sum
 run matrix_sum_np2          2 ./tests/testing_matrix_sum
 run_refused tensor_gemm_invalid "give exactly one FP16 GEMM variant" $P $COMMON --tensor_gemm 0x18
+run_refused runtime_budget_invalid "needs the run-time decisions" $P $COMMON --runtime_budget 1
 
 # 3-D RBF mesh (needs the SARS-CoV-2 mesh shipped with stars-h)
 if [ -f "$MESH" ]; then
@@ -171,6 +175,9 @@ if [ "$GPUS" -gt 0 ]; then
     run gpu_fp8_sp_nb512        1 $P --kind_of_problem 2 --N 4096 --NB 512 --gpus $GPUS --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 $HPV
     run gpu_runtime_decision    1 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
     run gpu_runtime_admem       1 $P $G --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7
+    # the n GEMMs into a tile share its error budget: 1/n each, then a ledger per tile
+    run gpu_runtime_budget      1 $P $G --adaptive_decision_runtime 1 --runtime_budget 1 --check_tol 1e-7
+    run gpu_runtime_ledger      1 $P $G --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 1e-7
     # kind 10, GEMM operands from another GPU of the rank and from another rank
     run_norm_verify gpu_runtime_2gpu 1 $P --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1 --adaptive_decision_runtime 1 --check_tol 1e-7
     run_norm_verify gpu_runtime_np2  2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
