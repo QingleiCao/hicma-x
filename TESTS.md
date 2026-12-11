@@ -499,11 +499,11 @@ factorization's predicted energy fits the budget:
    `--energy_margin` (default 5 %), and runs with it:
 
    ```
-   Energy plan: budget 1122.3 J, margin 5 % -> --fixedacc 1.356e-05 (asked 1.000e-10), predicted 1065.5 J; GEMMs FP64 0.0 % FP32 57.8 % FP16 42.2 % FP8 0.0 %
-   [****] ENERGY_BUDGET(J)       1122.3 : hicma_parsec_cholesky	predicted= 1065.5 measured= 1067.2 fixedacc= 1.356e-05 asked= 1.000e-10 (-1: not measured)
+   Energy plan: budget 385.8 J, margin 5 % -> --fixedacc 4.038e-06 (asked 1.000e-10), predicted 366.3 J; GEMMs FP64 0.0 % FP32 68.2 % FP16 31.8 % FP8 0.0 %
+   [****] ENERGY_BUDGET(J)        385.8 : hicma_parsec_cholesky	predicted= 366.3 measured= 361.7 fixedacc= 4.038e-06 asked= 1.000e-10 (-1: not measured)
    ```
 
-   (N = 40960, one V100, budget 0.65 of the kind 8 FP64 energy.)
+   (N = 40960, one H100, budget 0.85 of the kind 8 FP64 energy.)
 
    The `R-LO` line and `--check` use the tolerance the plan chose. When even
    the lowest precision everywhere is predicted above the budget, the plan
@@ -513,8 +513,14 @@ factorization's predicted energy fits the budget:
   communication, and costs milliseconds.
 - The tolerance is a target, as `--fixedacc` is: the residual can come out
   slightly above it.
-- In an energy study on a V100 and an H100 (with an external sampler of the
-  same counters), this model predicted kind 8 within -3 to +4 %. Other
+- On one H100 (N = 40960, 3-D squared exponential, no FP8, node to
+  itself), the energy of planned runs was -4.7 to +5.0 % of the prediction
+  for budgets of 0.45 to 0.95 of the FP64 energy, and the median of three
+  runs stayed within every budget; at 0.95 one run of three was 0.6 % over.
+  The plan's tolerance was always at least as tight as the tightest of
+  1e-10, 1e-9, ..., 1e-3 whose measured energy fit (4.0e-6 against 1e-5 at
+  0.85). These runs last 0.5 to 1 s, and single runs vary by up to 10 %:
+  keep the margin, or calibrate at a larger size. Other
   processes on the same GPU or CPU packages count in the measured energy and
   make both the calibration and the run unreliable. The calibration is only valid at
   the same N, NB, GPUs and node type: scaling it with N^3 to another size
