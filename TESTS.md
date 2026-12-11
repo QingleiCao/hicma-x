@@ -489,6 +489,10 @@ factorization's predicted energy fits the budget:
 
    All four use kind 8, the code the plan runs (E64 is not the default
    kind's FP64 run), and the same options otherwise.
+   The E8 run must complete: when the matrix cannot be factorized with
+   every off-diagonal tile in FP8, it stops early and its energy is too low
+   (see the results below); plan with `--fp8 0` then. For kind 9, the kind 8
+   calibration served as well as kind 9 uniform runs on an H100.
 
 2. **Plan**: add `--kind_of_cholesky 8 --adaptive_decision 1 --energy_budget B
    --energy_calibration E64,E32,E16[,E8]`. Kinds 8 and 9 run every GEMM into
@@ -499,11 +503,11 @@ factorization's predicted energy fits the budget:
    `--energy_margin` (default 5 %), and runs with it:
 
    ```
-   Energy plan: budget 385.8 J, margin 5 % -> --fixedacc 4.038e-06 (asked 1.000e-10), predicted 366.3 J; GEMMs FP64 0.0 % FP32 68.2 % FP16 31.8 % FP8 0.0 %
-   [****] ENERGY_BUDGET(J)        385.8 : hicma_parsec_cholesky	predicted= 366.3 measured= 361.7 fixedacc= 4.038e-06 asked= 1.000e-10 (-1: not measured)
+   Energy plan: budget 1306.5 J, margin 5.0 % -> --fixedacc 6.602e-07 (asked 1.000e-10), predicted 1241.2 J; GEMMs FP64 0.0 % FP32 71.0 % FP16 29.0 % FP8 0.0 %
+   [****] ENERGY_BUDGET(J)       1306.5 : hicma_parsec_cholesky	predicted= 1241.2 measured= 1211.7 fixedacc= 6.602e-07 asked= 1.000e-10 (-1: not measured)
    ```
 
-   (N = 40960, one H100, budget 0.85 of the kind 8 FP64 energy.)
+   (N = 61440, one H100, `--fp8 0`, budget 0.85 of the kind 8 FP64 energy.)
 
    The `R-LO` line and `--check` use the tolerance the plan chose, and every
    `--nruns` run plans from the `--fixedacc` given. A lower precision is not
@@ -519,19 +523,34 @@ factorization's predicted energy fits the budget:
   where FP8 runs, a calibration without E8.
 - The tolerance is a target, as `--fixedacc` is: the residual can come out
   slightly above it.
-- On one H100 (N = 40960, 3-D squared exponential, no FP8, node to
-  itself), the energy of planned runs was -4.7 to +5.0 % of the prediction
-  for budgets of 0.45 to 0.95 of the FP64 energy, and the median of three
-  runs stayed within every budget; at 0.95 one run of three was 0.6 % over.
-  The plan's tolerance was always at least as tight as the tightest of
-  1e-10, 1e-9, ..., 1e-3 whose measured energy fit (4.0e-6 against 1e-5 at
-  0.85). These runs last 0.5 to 1 s, and single runs vary by up to 10 %:
-  keep the margin, or calibrate at a larger size. Other
-  processes on the same GPU or CPU packages count in the measured energy and
-  make both the calibration and the run unreliable. The calibration is only valid at
-  the same N, NB, GPUs and node type: scaling it with N^3 to another size
-  is accurate for FP64 but not for the low precisions, whose fixed costs
-  weigh more in a shorter run.
+- Results on one H100 PCIe (hexane, node to itself, 3-D squared
+  exponential, NB 1024, kind 8 calibration, median of 3 or 5 runs; budgets
+  as fractions of the kind 8 FP64 energy):
+  - N = 40960, no FP8: measured -4.7 to +5.0 % of the prediction for
+    budgets 0.45 to 0.95, the median within every budget, and the plan's
+    tolerance at least as tight as the tightest of 1e-10, 1e-9, ..., 1e-3
+    whose measured energy fit.
+  - N = 61440, no FP8: measured 2.9 to 8.2 % below the prediction for
+    budgets 0.45 to 0.95, every run within budget, but the plan's tolerance
+    was up to about a decade looser than the grid's (6.6e-7 against 1e-7 at
+    0.85): the linear model over-predicts mixed runs there.
+  - FP8 (kinds 8 and 9, N = 40960): the matrix cannot be factorized with
+    every off-diagonal tile in FP8 (not positive definite at diagonal tile
+    2), so the uniform E8 run stops early and its energy (111 J) is not a
+    calibration. Planned runs with it were up to 15 % over the prediction
+    where 30 to 40 % of the GEMMs were FP8; the mixed runs put the energy of
+    an FP8 GEMM near that of an FP16 one at NB 1024. Where the all-FP8 run
+    fails, use `--fp8 0`. A very low budget can likewise choose a tolerance at
+    which the factorization fails (budget 0.25: tolerance 0.16).
+  - Kind 9: plans from a kind 9 calibration and from the kind 8 one chose
+    nearly the same tolerances (6.5e-4 and 6.1e-4 at 0.45), and the kind 8
+    one predicted within -1 to +3 %.
+- These runs last 0.4 to 3 s, and single runs vary by up to 10 %: keep the
+  margin. Other processes on the same GPU or CPU packages count in the
+  measured energy and make both the calibration and the run unreliable. The
+  calibration is only valid at the same N, NB, GPUs and node type: scaled
+  with N^3 from 40960 to 61440 it was 2 to 4 % high for FP64 and FP32 but
+  28 % high for FP16, whose fixed costs weigh more in a shorter run.
 - Not covered: kind 10 (`--adaptive_decision_runtime 1`), whose GEMM shares
   are decided during the factorization, and TLR (low-rank tiles).
 
