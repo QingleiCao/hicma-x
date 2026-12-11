@@ -498,8 +498,26 @@ factorization's predicted energy fits the budget:
    kind's FP64 run), and the same options otherwise.
    The E8 run must complete: when the matrix cannot be factorized with
    every off-diagonal tile in FP8, it stops early and its energy is too low
-   (see the results below); plan with `--fp8 0` then. For kind 9, the kind 8
-   calibration served as well as kind 9 uniform runs on an H100.
+   (see the results below). Take E8 then from completed runs with FP8
+   GEMMs: run kind 8 with `--adaptive_decision 1 --fp8 1` at the loosest
+   tolerances at which the factorization completes (two are enough). Kinds
+   8 and 9 print the share of the GEMMs in each precision after each
+   factorization, the f_p of the model below:
+
+   ```
+   ./tests/testing_potrf_tlr $RUN --kind_of_cholesky 8 --adaptive_decision 1 --fp8 1 --fixedacc 1e-2
+   Energy model: GEMMs FP64 0.0 % FP32 0.0 % FP16 49.7 % FP8 50.3 % (this run's decisions)
+   ```
+
+   With E_i the `ENERGY(J)` median of run i and its shares as fractions,
+   the least-squares E8 is
+
+   ```
+   E8 = sum_i f8_i (E_i - f64_i E64 - f32_i E32 - f16_i E16) / sum_i f8_i^2
+   ```
+
+   For kind 9, the kind 8 calibration served as well as kind 9 uniform runs
+   on an H100.
 
 2. **Plan**: add `--kind_of_cholesky 8 --adaptive_decision 1 --energy_budget B
    --energy_calibration E64,E32,E16[,E8]`. Kinds 8 and 9 run every GEMM into
@@ -547,10 +565,20 @@ factorization's predicted energy fits the budget:
     calibration. Planned runs with it were up to 15 % over the prediction
     where 30 to 40 % of the GEMMs were FP8, and at budgets 0.35 and 0.45
     the median was over the budget itself, by 0.9 to 8.9 % (kinds 8 and
-    9). A least-squares fit to the completed FP8 runs puts E8 at 137 J,
-    against 166 J for uniform FP16. Where the all-FP8 run fails, use
-    `--fp8 0`. A very low budget can likewise choose a tolerance at which
-    the factorization fails (budget 0.25: tolerance 0.16).
+    9). E8 fitted to two completed runs (step 1; tolerances 3e-3 and 1e-2,
+    45 and 50 % FP8 GEMMs, the rest FP16) is 161 J, against 163 J for
+    uniform FP16: FP8 GEMMs saved no energy over FP16 GEMMs here. In one
+    job, plans from the fitted and from the uniform E8 at the same budgets
+    (3 processes of 5 runs each, interleaved) came out -2.0 to +2.8 % and
+    +1.7 to +4.5 % from the prediction at budgets 0.45 to 0.95, and for
+    kind 9 at 0.45 to 0.85, -3.1 to +0.4 % and -1.4 to +2.6 %. Every
+    median at these budgets was within the budget.
+  - FP8, budgets below the FP16 energy: once E8 is right, no tolerance
+    fits (budget 0.35: 161 J predicted at best, 157 J allowed). The plan
+    says so and runs at the tightest tolerance with the lowest prediction,
+    here 0.17 with every GEMM in FP8, where the factorization fails, as it
+    does at budget 0.25 with either E8. With the uniform E8, the 0.35 plan
+    completed but used 7.1 % more than the budget (kind 9: 4.7 %).
   - Kind 9: plans from a kind 9 calibration and from the kind 8 one chose
     nearly the same tolerances (6.5e-4 and 6.1e-4 at 0.45). At budgets
     0.45, 0.65 and 0.85, the median was +0.6 to +3.1 % of the prediction
