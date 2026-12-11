@@ -149,6 +149,10 @@ hicma_add_test(potrf_mp_dense_admem    1 ${P} ${COMMON} --kind_of_cholesky 1 --b
 hicma_add_test(potrf_band_dp_sp        1 ${P} ${COMMON} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --check_tol 1e-6)
 hicma_add_test(potrf_band_dp_sp_sender 1 ${P} ${COMMON} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --datatype_convert 1 --check_tol 1e-6)
 hicma_add_test(potrf_runtime_decision  1 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7)
+# the n GEMMs into a tile share its error budget, 1/sqrt(n) each (CPU GEMMs)
+hicma_add_test(potrf_runtime_budget    1 ${P} ${COMMON} --adaptive_decision_runtime 1 --runtime_budget 2 --check_tol 1e-7)
+# each GEMM gets an equal share of what the earlier GEMMs into the tile left (CPU GEMMs)
+hicma_add_test(potrf_runtime_ledger    1 ${P} ${COMMON} --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 1e-7)
 hicma_add_test(potrf_sparse_general    1 ${P} ${COMMON} --sparse 1)
 hicma_add_test(potrf_sparse_balance    1 ${P} ${COMMON} --sparse 2)
 # band auto-tuning on a 3-D problem (kind 4)
@@ -174,6 +178,11 @@ foreach(kind 5 8 10)
             PASS_REGULAR_EXPRESSION "--band_dense_dp 0 is not supported with --kind_of_cholesky ${kind},")
     endif()
 endforeach()
+# --runtime_budget without the run-time decisions is refused at start-up
+hicma_add_test(runtime_budget_invalid  1 ${P} ${COMMON} --runtime_budget 1)
+if(TEST runtime_budget_invalid)
+    set_tests_properties(runtime_budget_invalid PROPERTIES PASS_REGULAR_EXPRESSION "needs the run-time decisions")
+endif()
 # two ranks
 hicma_add_test(potrf_dense_fp64_np2    2 ${P} ${COMMON})
 # The energy columns of the R-LO line (hicma_parsec_energy.c): three numbers
@@ -231,6 +240,10 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     # before they are copied back.
     hicma_add_test(gpu_runtime_admem_realloc 1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8 --check 1
                    --adaptive_decision 1 --adaptive_decision_runtime 1 --adaptive_memory 1)
+    # the n GEMMs into a tile share its error budget, 1/n each
+    hicma_add_test(gpu_runtime_budget    1 ${P} ${G} --adaptive_decision_runtime 1 --runtime_budget 1 --check_tol 1e-7)
+    # each an equal share of what the earlier GEMMs into the tile left
+    hicma_add_test(gpu_runtime_ledger    1 ${P} ${G} --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 1e-7)
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take
     # the norm records from the host copy. HICMA_NORM_META=verify reads the
