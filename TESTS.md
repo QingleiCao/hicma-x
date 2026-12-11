@@ -538,9 +538,9 @@ factorization's predicted energy fits the budget:
     every off-diagonal tile in FP8 (not positive definite at diagonal tile
     2), so the uniform E8 run stops early and its energy (111 J) is not a
     calibration. Planned runs with it were up to 15 % over the prediction
-    where 30 to 40 % of the GEMMs were FP8; the mixed runs put the energy of
-    an FP8 GEMM near that of an FP16 one at NB 1024. Where the all-FP8 run
-    fails, use `--fp8 0`. A very low budget can likewise choose a tolerance at
+    where 30 to 40 % of the GEMMs were FP8; a least-squares fit to the
+    completed FP8 runs puts E8 at 137 J, against 166 J for uniform FP16.
+    Where the all-FP8 run fails, use `--fp8 0`. A very low budget can likewise choose a tolerance at
     which the factorization fails (budget 0.25: tolerance 0.16).
   - Kind 9: plans from a kind 9 calibration and from the kind 8 one chose
     nearly the same tolerances (6.5e-4 and 6.1e-4 at 0.45), and the kind 8
