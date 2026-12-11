@@ -34,7 +34,9 @@
   and the measured energy. `R-LO` and `--check` use the chosen tolerance.
 - A lower precision is not always cheaper, so the tolerance is found by a
   scan in steps of 5 %, refined in the step that fits; when none fits, the
-  plan runs at the tightest tolerance with the lowest prediction.
+  plan runs at the tightest tolerance predicted within `--energy_margin` of
+  the lowest prediction (the loosest can lose the factorization, as every
+  GEMM in FP8 did on an H100).
 - Refused outside kinds 8 and 9 with static decisions, with `--energy 0`,
   `--fixedacc 0`, low-rank tiles (`--band_dense` below NT), or without the
   calibration (E8 too where FP8 runs). See TESTS.md, "Energy budget".
@@ -44,8 +46,9 @@
   least squares from these shares.
 - New CTest and `test_CI.sh` cases `energy_budget_invalid`,
   `energy_budget_fixedacc0`, `energy_budget_bad_cal`, `gpu_energy_budget`
-  (which requires the plan's line and a passed check) and `gpu_energy_gemms`
-  (the `Energy model:` line).
+  (which requires the plan's line and a passed check), `gpu_energy_budget_low`
+  (a budget no tolerance fits: not every GEMM in FP8, and a passed check) and
+  `gpu_energy_gemms` (the `Energy model:` line).
 
 ### Run-time precision decisions (kind 10): norm records from the host copy
 

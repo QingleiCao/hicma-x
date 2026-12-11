@@ -532,7 +532,10 @@ factorization's predicted energy fits the budget:
    always cheaper (FP32 GEMMs used slightly more energy than FP64 ones on the
    H100 below), so the plan scans the tolerance from `--fixedacc` upwards in
    steps of 5 % and refines the first that fits. When none fits, it says so
-   and runs at the tightest tolerance with the lowest prediction.
+   and runs at the tightest tolerance predicted within `--energy_margin` of
+   the lowest prediction: the model cannot tell a looser one from it, and
+   the loosest can lose the factorization (FP8, below). With
+   `--energy_margin 0` this is the tolerance with the lowest prediction.
 
 - The plan is made on every rank from the tile norms, with no
   communication: a few hundred predictions of O(NT^2) each, milliseconds
@@ -568,10 +571,17 @@ factorization's predicted energy fits the budget:
     median at these budgets was within the budget.
   - FP8, budgets below the FP16 energy: once E8 is right, no tolerance
     fits (budget 0.35: 161 J predicted at best, 157 J allowed). The plan
-    says so and runs at the tightest tolerance with the lowest prediction,
-    here 0.17 with every GEMM in FP8, where the factorization fails, as it
-    does at budget 0.25 with either E8. With the uniform E8, the 0.35 plan
-    completed but used 7.1 % more than the budget (kind 9: 4.7 %).
+    used to run at the tightest tolerance with the lowest prediction, here
+    0.17 with every GEMM in FP8, where the factorization fails (kinds 8
+    and 9, budgets 0.25 and 0.35). It now runs at the tightest tolerance
+    predicted within the margin of the lowest: 1.2e-3, with 2.4 % of the
+    GEMMs in FP32, 56.7 % in FP16 and 40.9 % in FP8, and 169 J predicted.
+    In one job, all 50 runs at budgets 0.25 and 0.35 (kinds 8 and 9)
+    completed, with medians -1.7 to +1.7 % from the prediction (kind 8: 3 %
+    above uniform FP16 in the same job) and a residual of 4.5e-5. At 0.35
+    the medians were 3.7 % (kind 8) and 3.9 % (kind 9) over the budget,
+    which no tolerance could meet. The plans at the budgets that fit (0.45
+    to 0.95) were the same as before.
   - Kind 9: plans from a kind 9 calibration and from the kind 8 one chose
     nearly the same tolerances (6.5e-4 and 6.1e-4 at 0.45). At budgets
     0.45, 0.65 and 0.85, the median was +0.6 to +3.1 % of the prediction
