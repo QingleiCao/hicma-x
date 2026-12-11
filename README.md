@@ -3,8 +3,8 @@
 This branch holds only the report of the pull request and the figures its description shows.
 It has no code and is not meant to be merged.
 
-- `runtime_budget_report.pdf`: the full report (32 pages): design, proofs, accuracy, performance, profiling of the
+- `runtime_budget_report.pdf`: the full report (34 pages): design, proofs, accuracy, performance, profiling of the
   FP64 promotion, large matrices, the promotion pool prototype, and the checks of 11 December on the code
-  (reproduction, the budgets with the pool, growth with NT, why D2 and D8 exceed the tolerance at 1e-8, and the tests on HIP, a Radeon VII).
+  (reproduction, the budgets with the pool, growth with NT, why D2 and D8 exceed the tolerance at 1e-8, the tests on HIP, a Radeon VII, and why D2 exceeds the tolerance there: its FP32 GEMMs).
   Evaluated: 367ae9c (all of the code); the PR head baa781d adds only documentation and scripts/test_CI.sh.
 - `fig/`: the figures of the report as PNG.
