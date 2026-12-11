@@ -49,7 +49,8 @@ and AMD GPUs, from one node to many.
 - **Mixed precision**: FP64, FP32, FP16, BF16 and FP8 tiles, set in bands
   around the diagonal, chosen per tile from the tile norms
   (`--adaptive_decision`), or chosen per GEMM at run time
-  (`--adaptive_decision_runtime`).
+  (`--adaptive_decision_runtime`), with each tile's error budget shared
+  among its GEMMs (`--runtime_budget`).
 - **Adaptive memory management** (`--adaptive_memory`): tile memory follows
   the precision decisions.
 - **CPUs and GPUs**: CUDA and HIP, several GPUs per process, shared and

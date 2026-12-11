@@ -1974,7 +1974,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_cpu( parsec_tiled_matrix_t* des
     // Get new decision during runtime
     uint16_t new_decision = params_tlr->decisions[n*descA->lmt+m];
     if(params_tlr->adaptive_decision_runtime) {
-        hicma_parsec_get_precision_tile(params_tlr, &new_decision, Anorm*Bnorm, m, n);
+        hicma_parsec_get_precision_gemm(params_tlr, &new_decision, Anorm*Bnorm, m, n, k);
         if(new_decision != params_tlr->decisions[n*descA->lmt+m] && params_tlr->verbose > 99) {
             printf("The decision in gemm(%d, %d, %d) has been changed from %u to %u: norm_old %lf norm_new %.16lf (Anorm %.16lf Bnorm %.16lf)\n", m, n, k, params_tlr->decisions[n*descA->lmt+m], new_decision, params_tlr->norm_tile[n*params_tlr->NT+m], Anorm * Bnorm, Anorm, Bnorm);
             //printf("GEMM Norm %d %d : %.10lf\n", m, k, Anorm);
@@ -2242,7 +2242,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_cpu( parsec_ti
     uint16_t Cprecision = params_tlr->decisions[n*descA->lmt+m];
     uint16_t new_decision = params_tlr->decisions[n*descA->lmt+m];
     if(params_tlr->adaptive_decision_runtime) {
-        hicma_parsec_get_precision_tile(params_tlr, &new_decision, Anorm*Bnorm, m, n);
+        hicma_parsec_get_precision_gemm(params_tlr, &new_decision, Anorm*Bnorm, m, n, k);
         if(new_decision != params_tlr->decisions[n*descA->lmt+m] && verbose > 99) {
             printf("The decision in gemm(%d, %d, %d) has been changed from %u to %u: norm_old %lf norm_new %.16lf (Anorm %.16lf Bnorm %.16lf) Aprecision %u Bprecision %u\n", m, n, k, params_tlr->decisions[n*descA->lmt+m], new_decision, params_tlr->norm_tile[n*params_tlr->NT+m], Anorm * Bnorm, Anorm, Bnorm, Aprecision, Bprecision);
             //printf("GEMM Norm %d %d : %.10lf\n", m, k, Anorm);
@@ -4903,7 +4903,7 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             Bprecision = hicma_tile_meta_precision(&B_meta);
         }
     }
-    hicma_parsec_get_precision_tile(params_tlr, &new_decision, Anorm * Bnorm, m, n);
+    hicma_parsec_get_precision_gemm(params_tlr, &new_decision, Anorm * Bnorm, m, n, k);
     HICMA_CUBLAS( cublasSetStream( handle, cuda_stream->cuda_stream ) );
 
 

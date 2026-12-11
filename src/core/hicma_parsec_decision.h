@@ -290,6 +290,19 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
         hicma_parsec_decision_enum_t *new_decision, double norm_tile, int m, int n);
 
 /**
+ * @brief Precision of one GEMM of the run-time decisions into tile (m, n)
+ *
+ * norm_update is ||A(m, k)|| * ||A(n, k)||, the size of the GEMM's update.
+ * The n GEMMs into tile (m, n), one per k < n, share the tile's error budget
+ * as --runtime_budget says: 0, each is held to the whole budget; 1, each to
+ * 1/n of it; 2, each to 1/sqrt(n) of it; 3, GEMM k to an equal share of what
+ * GEMMs 0 .. k-1 left, (budget - used) / (n - k). Mode 3 also records what
+ * this GEMM uses, so it must be called once per GEMM, in the order of k.
+ */
+void hicma_parsec_get_precision_gemm(hicma_parsec_params_t *params_tlr,
+        hicma_parsec_decision_enum_t *new_decision, double norm_update, int m, int n, int k);
+
+/**
  * @brief Storage precision of a TRMM tile
  *
  * A tile is stored in its precision decision, except with --accumulation_fp32:

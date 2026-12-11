@@ -375,6 +375,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"adaptive_decision", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach", 0, &params->adaptive_decision},
         {"adaptive_decision_runtime", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime", 0, &params->adaptive_decision_runtime},
         {"decision_fill", "Static adaptive decisions (kinds 8, 9): 1 raise each tile to the precision of its strongest update, so tiles that receive fill-in are not left in the lowest precision; 0 (default): norm rule only", 0, &params->decision_fill},
+        {"runtime_budget", "Run-time decisions (--adaptive_decision_runtime 1): how the n GEMMs into tile (m, n), one per k < n, share the tile's error budget. 0 (default): each GEMM is held to the whole budget, so their errors can add up to n times it; 1: each to 1/n of it (the tile stays within its budget in the worst case); 2: each to 1/sqrt(n) of it (errors that add up like a random walk); 3: each to an equal share of what the earlier GEMMs into the tile left (the tile stays within its budget in the worst case, and what a GEMM does not use passes to the later ones). 1, 2 and 3 run more GEMMs in a higher precision", 0, &params->runtime_budget},
         {"adaptive_memory", "0: memory allocated once; 1: memory reallocated per tile after precision decision", 0, &params->adaptive_memory},
         {"fp8", "FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP)", 0, &params->fp8},
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
@@ -813,6 +814,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->adaptive_decision = 0;          // Disable adaptive tile format decision (0=disabled, >0=enabled)
     params->adaptive_decision_runtime = 0;  // Disable adaptive tile format decision during runtime (0=disabled, >0=enabled)
     params->decision_fill = 0;              // Static decisions: 1 raises tiles that receive fill-in (hicma_parsec_decision_fill_in)
+    params->runtime_budget = 0;             // Run-time decisions: each GEMM is held to the whole tile budget
     params->fp8_scaling = 1;                // Scale FP8 GEMM operands per tile (0=unscaled)
     params->mx_format_name = NULL;          // --mx_format (NULL = none)
     params->mx_format = HICMA_MX_NONE;      // Format of the FP8 tier: FP8 E4M3 scaled per tile
@@ -1834,6 +1836,9 @@ int hicma_parsec_params_init(hicma_parsec_params_t *params, char **argv)
     params->decisions = (uint16_t *)calloc(params->MT * params->NT, sizeof(uint16_t));      // Main matrix decisions
     params->decisions_gemm_last = (uint16_t *)calloc(params->MT * params->NT, sizeof(uint16_t));
     params->decisions_gemm_first = (uint16_t *)calloc(params->MT * params->NT, sizeof(uint16_t));
+    /* --runtime_budget 3: the budget used so far, per tile (reset by hicma_parsec_potrf) */
+    params->budget_used = (3 == params->runtime_budget)?
+        (double *)calloc((size_t)params->MT * params->NT, sizeof(double)): NULL;
     params->tile_host_bytes = (size_t *)calloc((size_t)params->MT * params->NT, sizeof(size_t));
     params->decisions_storage_final = (uint16_t *)calloc(params->MT * params->NT, sizeof(uint16_t));
     params->decisionsB = (uint16_t *)calloc(params->NT * params->KT, sizeof(uint16_t));      // Main matrix decisions
@@ -1964,7 +1969,7 @@ void hicma_parsec_params_print_initial( hicma_parsec_params_t *params )
         printf("nodes=%d P=%d Q=%d cores=%d nb_gpus= %d gpu_type= %d verbose= %d\n", params->nodes, params->P, params->Q, params->cores, params->gpus, params->gpu_type, params->verbose);
         printf("kind_of_problem=%d %s\n", params->kind_of_problem, str_problem[params->kind_of_problem]);
         printf("fixedacc=%.1e add_diag=%g fixed_rk=%d wave_k=%g\n", params->fixedacc, params->add_diag, params->fixedrk, params->wave_k);
-        printf("send_full_tile=%d lookahead= %d trmm_window= %d adaptive_decision= %d adaptive_decision_runtime= %d adaptive_memory= %d arena_pinned_memory= %d\n", params->send_full_tile, params->lookahead, params->trmm_window, params->adaptive_decision, params->adaptive_decision_runtime, params->adaptive_memory, params->arena_pinned_memory);
+        printf("send_full_tile=%d lookahead= %d trmm_window= %d adaptive_decision= %d adaptive_decision_runtime= %d adaptive_memory= %d arena_pinned_memory= %d runtime_budget= %d\n", params->send_full_tile, params->lookahead, params->trmm_window, params->adaptive_decision, params->adaptive_decision_runtime, params->adaptive_memory, params->arena_pinned_memory, params->runtime_budget);
         printf("band_size_dist= %d band_size_dense_dp:%d band_size_dense_sp:%d band_size_dense_hp: %d band_size_dense: %d band_size_low_rank_dp:%d NT= %d band_p= %d\n", params->band_size_dist, params->band_size_dense_dp, params->band_size_dense_sp, params->band_size_dense_hp, params->band_size_dense, params->band_size_low_rank_dp, params->NT, params->band_p);
         printf("band_size_auto_tuning_termination= %lf band_size_dense_gpu_memory_max= %d exe_file_path= %s\n", params->band_size_auto_tuning_termination, params->band_size_dense_gpu_memory_max, params->exe_file_path);
         printf("max_rank=%d gen=%d comp=%d\n", params->maxrank, params->genmaxrank, params->compmaxrank);
@@ -2350,6 +2355,22 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
     /* ===========================================
      * Basic parameter validation
      * =========================================== */
+
+    /* --runtime_budget shares a tile's budget among the GEMMs of the run-time
+     * decisions: without them it would be ignored */
+    if( params->runtime_budget < 0 || params->runtime_budget > 3 ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--runtime_budget %d is not 0, 1, 2 or 3\n" RESET, params->runtime_budget);
+        }
+        exit(1);
+    }
+    if( 0 != params->runtime_budget && 0 == params->adaptive_decision_runtime ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--runtime_budget %d needs the run-time decisions: --adaptive_decision_runtime 1\n" RESET,
+                    params->runtime_budget);
+        }
+        exit(1);
+    }
 
     // If adaptive decision during runtime
     if( params->adaptive_decision_runtime != 0 ) {
@@ -3411,6 +3432,7 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
     free( params->decisions );
     free( params->decisions_gemm_last );
     free( params->decisions_gemm_first );
+    free( params->budget_used );
     free( params->tile_host_bytes );
     free( params->decisions_storage_final );
     free( params->decisions_send);
