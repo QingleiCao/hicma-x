@@ -623,6 +623,22 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
         fflush(stdout);
     }
 
+    /* Kinds 8 and 9 with every tile dense: the share of the GEMMs in each
+     * precision in this run, the f_p of the --energy_budget model, so that
+     * completed runs with FP8 tiles can calibrate E8 (TESTS.md, "Energy budget") */
+    if( 0 == params->rank && params->energy_enabled && 0 == params->adaptive_decision_runtime
+        && (DENSE_MP_GPU_FP8 == params->kind_of_cholesky || DENSE_MP_GPU_FP8_SP == params->kind_of_cholesky)
+        && params->band_size_dense >= params->NT ) {
+        double g[HICMA_DECISION_NB_DENSE], all = 0.0;
+        hicma_parsec_decision_count_gemms(params, params->decisions, g);
+        for( int p = 0; p < HICMA_DECISION_NB_DENSE; p++ ) all += g[p];
+        if( all > 0.0 ) {
+            printf("Energy model: GEMMs FP64 %.1f %% FP32 %.1f %% FP16 %.1f %% FP8 %.1f %% (this run's decisions)\n",
+                   100.0 * g[0] / all, 100.0 * g[1] / all, 100.0 * g[2] / all, 100.0 * g[3] / all);
+            fflush(stdout);
+        }
+    }
+
 #if PRINT_PROCESS_EXE_TIME
     /* Calculate per-process execution time statistics */
     double total_time = 0.0;

@@ -249,6 +249,13 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
         # the plan ran from the tolerance given, and the check passed
         set_tests_properties(gpu_energy_budget PROPERTIES PASS_REGULAR_EXPRESSION "Energy plan: [^\n]*\\(asked 1\\.000e-10\\).*Check passed")
     endif()
+    # every kind 8 and 9 run prints its share of the GEMMs in each precision,
+    # from which completed runs calibrate E8 (TESTS.md, "Energy budget")
+    hicma_add_test(gpu_energy_gemms      1 ${P} ${G} --kind_of_cholesky 8 --adaptive_decision 1 ${HP_VARIANT})
+    if(TEST gpu_energy_gemms)
+        set_tests_properties(gpu_energy_gemms PROPERTIES PASS_REGULAR_EXPRESSION
+            "Energy model: GEMMs FP64 [0-9.]+ % FP32 [0-9.]+ % FP16 [0-9.]+ % FP8 [0-9.]+ % .*Check passed")
+    endif()
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take
     # the norm records from the host copy. HICMA_NORM_META=verify reads the

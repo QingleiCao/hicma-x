@@ -200,6 +200,7 @@ if [ "$GPUS" -gt 0 ]; then
     run gpu_fp8_sp_nb512        1 $P --kind_of_problem 2 --N 4096 --NB 512 --gpus $GPUS --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 $HPV
     run gpu_runtime_decision    1 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
     run_match gpu_energy_budget 1 'Energy plan: .*\(asked 1\.000e-10\)' $P $G --kind_of_cholesky 8 --adaptive_decision 1 --fixedacc 1e-10 --energy_budget 80 --energy_calibration 100,50,25,15 --check_tol 1e-5
+    run_match gpu_energy_gemms  1 'Energy model: GEMMs FP64 [0-9.]+ % FP32 [0-9.]+ % FP16 [0-9.]+ % FP8 [0-9.]+ %' $P $G --kind_of_cholesky 8 --adaptive_decision 1 $HPV
     run gpu_runtime_admem       1 $P $G --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7
     # the n GEMMs into a tile share its error budget: 1/n each, then a ledger per tile
     run gpu_runtime_budget      1 $P $G --adaptive_decision_runtime 1 --runtime_budget 1 --check_tol 1e-7
