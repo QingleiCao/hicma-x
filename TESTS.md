@@ -505,12 +505,18 @@ factorization's predicted energy fits the budget:
 
    (N = 40960, one H100, budget 0.85 of the kind 8 FP64 energy.)
 
-   The `R-LO` line and `--check` use the tolerance the plan chose. When even
-   the lowest precision everywhere is predicted above the budget, the plan
-   says so and runs with that.
+   The `R-LO` line and `--check` use the tolerance the plan chose, and every
+   `--nruns` run plans from the `--fixedacc` given. A lower precision is not
+   always cheaper (FP32 GEMMs used slightly more energy than FP64 ones on the
+   H100 below), so the plan scans the tolerance from `--fixedacc` upwards in
+   steps of 5 % and refines the first that fits. When none fits, it says so
+   and runs at the tightest tolerance with the lowest prediction.
 
 - The plan is made on every rank from the tile norms, with no
-  communication, and costs milliseconds.
+  communication: a few hundred predictions of O(NT^2) each, milliseconds
+  at NT = 40 (with `--decision_fill 1` each prediction is O(NT^3)).
+- Refused: `--fixedacc 0`, `--band_dense` below NT (low-rank tiles), and,
+  where FP8 runs, a calibration without E8.
 - The tolerance is a target, as `--fixedacc` is: the residual can come out
   slightly above it.
 - On one H100 (N = 40960, 3-D squared exponential, no FP8, node to

@@ -176,6 +176,14 @@ hicma_add_test(energy_budget_invalid   1 ${P} ${COMMON} --energy_budget 100 --en
 if(TEST energy_budget_invalid)
     set_tests_properties(energy_budget_invalid PROPERTIES PASS_REGULAR_EXPRESSION "needs --kind_of_cholesky 8 or 9")
 endif()
+hicma_add_test(energy_budget_fixedacc0 1 ${P} ${COMMON} --kind_of_cholesky 8 --adaptive_decision 1 --fixedacc 0 --energy_budget 100 --energy_calibration 100,50,25)
+if(TEST energy_budget_fixedacc0)
+    set_tests_properties(energy_budget_fixedacc0 PROPERTIES PASS_REGULAR_EXPRESSION "needs --fixedacc > 0")
+endif()
+hicma_add_test(energy_budget_bad_cal   1 ${P} ${COMMON} --kind_of_cholesky 8 --adaptive_decision 1 --energy_budget 100 --energy_calibration 100,nan,25)
+if(TEST energy_budget_bad_cal)
+    set_tests_properties(energy_budget_bad_cal PROPERTIES PASS_REGULAR_EXPRESSION "must be three or four positive energies")
+endif()
 if(TEST runtime_budget_invalid)
     set_tests_properties(runtime_budget_invalid PROPERTIES PASS_REGULAR_EXPRESSION "needs the run-time decisions")
 endif()
@@ -237,6 +245,10 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     # --energy_budget with a made-up calibration: the plan loosens --fixedacc
     # until the predicted energy fits, and --check holds the result to it
     hicma_add_test(gpu_energy_budget     1 ${P} ${G} --kind_of_cholesky 8 --adaptive_decision 1 --fixedacc 1e-10 --energy_budget 80 --energy_calibration 100,50,25,15 --check_tol 1e-5)
+    if(TEST gpu_energy_budget)
+        # the plan ran from the tolerance given, and the check passed
+        set_tests_properties(gpu_energy_budget PROPERTIES PASS_REGULAR_EXPRESSION "Energy plan: [^\n]*\\(asked 1\\.000e-10\\).*Check passed")
+    endif()
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take
     # the norm records from the host copy. HICMA_NORM_META=verify reads the

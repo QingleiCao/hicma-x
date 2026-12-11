@@ -404,7 +404,9 @@ static double energy_plan_predict(const hicma_parsec_params_t *params, double to
 void hicma_parsec_energy_plan(hicma_parsec_params_t *params)
 {
     static const char *names[HICMA_DECISION_NB_DENSE] = { "FP64", "FP32", "FP16", "FP8" };
-    const double asked = params->fixedacc;
+    /* The tolerance given, kept across --nruns: every run plans from it */
+    if( params->fixedacc_asked <= 0.0 ) params->fixedacc_asked = params->fixedacc;
+    const double asked = params->fixedacc_asked;
     const double target = params->energy_budget * (1.0 - params->energy_margin);
     double shares[HICMA_DECISION_NB_DENSE];
     uint16_t *work = malloc((size_t)params->NT * params->NT * sizeof(uint16_t));
@@ -414,38 +416,51 @@ void hicma_parsec_energy_plan(hicma_parsec_params_t *params)
     int fp8 = HAVE_FP8 && params->fp8_enabled && params->gpus > 0;
     int hp = HAVE_HP && (params->gpus > 0 || HAVE_HP_CPU);
     double eps_low = fp8 ? params->lp_eps : (hp ? HICMA_EPS_HP(params) : EPS_SP);
-    if( fp8 && params->energy_cal[3] <= 0.0 ) {
-        if( 0 == params->rank )
-            fprintf(stderr, RED "--energy_budget: FP8 tiles can occur here: --energy_calibration needs a fourth energy, E8\n" RESET);
-        exit(1);
-    }
 
     double tol = asked, e = energy_plan_predict(params, asked, work, shares);
     const char *note = "";
     if( e > target ) {
-        double lo = asked, hi = 2.0 * params->NT * eps_low;
+        /* A lower precision is not always cheaper (FP32 GEMMs used more energy
+         * than FP64 ones on an H100), so the prediction need not fall as tol
+         * grows: scan tol from asked to hi in steps of 5 % for the first that
+         * fits, then bisect in the last step. The prediction changes only
+         * where a tile's precision does, so the scan misses at most a fit
+         * narrower than one step. With none, take the tightest tol with the
+         * lowest prediction. */
+        double hi = 2.0 * params->NT * eps_low;
         if( hi < asked ) hi = asked;
-        if( energy_plan_predict(params, hi, work, shares) > target ) {
-            tol = hi;
-            note = " (below the lowest prediction: every off-diagonal tile in the lowest precision)";
-        } else {
-            /* The prediction does not grow with tol: bisect in log(tol) for the
-             * smallest that fits, to 0.1 % */
-            while( hi / lo > 1.001 ) {
-                double mid = sqrt(lo * hi);
-                if( energy_plan_predict(params, mid, work, shares) <= target ) hi = mid; else lo = mid;
+        const double step = 1.05;
+        double prev = asked, best = asked, emin = e, fit = -1.0;
+        for( double t = asked * step; ; t *= step ) {
+            if( t > hi ) t = hi;
+            double et = energy_plan_predict(params, t, work, shares);
+            if( et <= target ) { fit = t; break; }
+            if( et < emin ) { emin = et; best = t; }
+            if( t >= hi ) break;
+            prev = t;
+        }
+        if( fit > 0.0 ) {
+            double lo = prev;
+            while( fit / lo > 1.001 ) {
+                double mid = sqrt(lo * fit);
+                if( energy_plan_predict(params, mid, work, shares) <= target ) fit = mid; else lo = mid;
             }
-            tol = hi;
+            tol = fit;
+        } else {
+            tol = best;
+            note = " (no tolerance fits the budget: the lowest prediction)";
+            if( 0 == params->rank )
+                fprintf(stderr, RED "--energy_budget %.1f J: the lowest predicted energy is %.1f J; running at its tolerance\n" RESET,
+                        params->energy_budget, emin);
         }
         e = energy_plan_predict(params, tol, work, shares);
     }
     free(work);
 
-    params->fixedacc_asked = asked;
     params->fixedacc = tol;
     params->energy_predicted = e;
     if( 0 == params->rank ) {
-        printf("Energy plan: budget %.1f J, margin %.0f %% -> --fixedacc %.3e (asked %.3e), predicted %.1f J%s; GEMMs",
+        printf("Energy plan: budget %.1f J, margin %.1f %% -> --fixedacc %.3e (asked %.3e), predicted %.1f J%s; GEMMs",
                params->energy_budget, 100.0 * params->energy_margin, tol, asked, e, note);
         for( int p = 0; p < HICMA_DECISION_NB_DENSE; p++ ) printf(" %s %.1f %%", names[p], 100.0 * shares[p]);
         printf("\n");

@@ -1561,6 +1561,13 @@ parsec_context_t* hicma_parsec_setup_parsec(int argc, char **argv, hicma_parsec_
     }
     params->fp8_enabled = ((HICMA_MX_NONE != params->mx_format) ? mx_gpus_ok : fp8_gpus_ok) && params->fp8 && fp8_kind;
     params->mx_native = params->fp8_enabled && HICMA_MX_NONE != params->mx_format;
+    /* --energy_budget: the plan can choose FP8 tiles, so it needs their energy */
+    if( params->energy_budget > 0.0 && params->fp8_enabled && params->gpus > 0 && params->energy_cal[3] <= 0.0 ) {
+        if( 0 == params->rank ) {
+            fprintf(stderr, RED "--energy_budget: FP8 tiles can occur here: --energy_calibration needs a fourth energy, E8 (or run with --fp8 0)\n" RESET);
+        }
+        exit(1);
+    }
     /* cuBLASLt has a block-scaled GEMM only for a C whose rows are a multiple
      * of 4. The last row of tiles has N % NB rows: refuse here rather than in
      * the middle of the factorization */
@@ -2366,48 +2373,60 @@ int hicma_parsec_kernel_init( starsh_params_t *params_kernel, hicma_parsec_param
  * @param params Pointer to HICMA parameters structure to validate
  * @return 0 on success, non-zero on error
  */
-int hicma_parsec_params_check( hicma_parsec_params_t *params )
+/* --energy_budget plans the static decisions of kinds 8 and 9 (the model
+ * counts their GEMMs per precision); it needs the calibration. Called at the
+ * end of hicma_parsec_params_check, once the kind and the bands are final. */
+static void hicma_parsec_energy_budget_check( hicma_parsec_params_t *params )
 {
-    /* ===========================================
-     * Basic parameter validation
-     * =========================================== */
-
-    /* --energy_budget plans the static decisions of kinds 8 and 9 (the model
-     * counts their GEMMs per precision); it needs the calibration */
     if( params->energy_budget < 0.0 || params->energy_margin < 0.0 || params->energy_margin >= 1.0 ) {
         if( 0 == params->rank ) {
             fprintf(stderr, RED "--energy_budget must be >= 0 and --energy_margin in [0, 1)\n" RESET);
         }
         exit(1);
     }
-    if( params->energy_budget > 0.0 ) {
-        const char *why = NULL;
-        if( DENSE_MP_GPU_FP8 != params->kind_of_cholesky && DENSE_MP_GPU_FP8_SP != params->kind_of_cholesky ) {
-            why = "needs --kind_of_cholesky 8 or 9";
-        } else if( 0 == params->adaptive_decision || 0 != params->adaptive_decision_runtime ) {
-            why = "needs the static decisions: --adaptive_decision 1 without --adaptive_decision_runtime";
-        } else if( !params->energy_enabled ) {
-            why = "needs the energy counters (--energy 1) to report the energy used";
-        } else if( NULL == params->energy_calibration ) {
-            why = "needs --energy_calibration E64,E32,E16[,E8]";
-        } else {
-            char *s = params->energy_calibration, *e;
-            int nb = 0;
-            while( nb < 4 ) {
-                double v = strtod(s, &e);
-                if( e == s || v <= 0.0 ) break;
-                params->energy_cal[nb++] = v;
-                s = e;
-                if( ',' != *s ) break;
-                s++;
-            }
-            if( nb < 3 || '\0' != *s ) why = "--energy_calibration must be three or four positive energies in J, E64,E32,E16[,E8]";
+    if( 0.0 == params->energy_budget ) {
+        if( 0 == params->rank && (NULL != params->energy_calibration || 0.05 != params->energy_margin) ) {
+            fprintf(stderr, YEL "--energy_calibration and --energy_margin are used only with --energy_budget\n" RESET);
         }
-        if( NULL != why ) {
-            if( 0 == params->rank ) fprintf(stderr, RED "--energy_budget %g %s\n" RESET, params->energy_budget, why);
-            exit(1);
-        }
+        return;
     }
+    const char *why = NULL;
+    if( DENSE_MP_GPU_FP8 != params->kind_of_cholesky && DENSE_MP_GPU_FP8_SP != params->kind_of_cholesky ) {
+        why = "needs --kind_of_cholesky 8 or 9";
+    } else if( 0 == params->adaptive_decision || 0 != params->adaptive_decision_runtime ) {
+        why = "needs the static decisions: --adaptive_decision 1 without --adaptive_decision_runtime";
+    } else if( params->band_size_dense < params->NT ) {
+        why = "needs every tile dense (no --band_dense below NT): the model counts dense GEMMs only";
+    } else if( !(params->fixedacc > 0.0) ) {
+        why = "needs --fixedacc > 0, the tightest tolerance the plan may take";
+    } else if( !params->energy_enabled ) {
+        why = "needs the energy counters (--energy 1) to report the energy used";
+    } else if( NULL == params->energy_calibration ) {
+        why = "needs --energy_calibration E64,E32,E16[,E8]";
+    } else {
+        char *s = params->energy_calibration, *e;
+        int nb = 0, bad = 0;
+        while( nb < 4 ) {
+            double v = strtod(s, &e);
+            if( e == s || !isfinite(v) || v <= 0.0 ) { bad = 1; break; }
+            params->energy_cal[nb++] = v;
+            s = e;
+            if( ',' != *s ) break;
+            s++;
+        }
+        if( bad || nb < 3 || '\0' != *s ) why = "--energy_calibration must be three or four positive energies in J, E64,E32,E16[,E8]";
+    }
+    if( NULL != why ) {
+        if( 0 == params->rank ) fprintf(stderr, RED "--energy_budget %g %s\n" RESET, params->energy_budget, why);
+        exit(1);
+    }
+}
+
+int hicma_parsec_params_check( hicma_parsec_params_t *params )
+{
+    /* ===========================================
+     * Basic parameter validation
+     * =========================================== */
 
     /* --runtime_budget shares a tile's budget among the GEMMs of the run-time
      * decisions: without them it would be ignored */
@@ -2784,6 +2803,8 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
         fprintf(stderr, RED "Disable recursive now !!!\n" RESET);
     }
 #endif
+
+    hicma_parsec_energy_budget_check(params);
 
     return 0; 
 }
