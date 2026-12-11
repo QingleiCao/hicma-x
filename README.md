@@ -3,7 +3,8 @@
 This branch holds only the report of the pull request and the figures its description shows.
 It has no code and is not meant to be merged.
 
-- `runtime_budget_report.pdf`: the full report (30 pages): design, proofs, accuracy, performance, profiling of the
-  FP64 promotion, large matrices, the promotion pool prototype, and the checks of 11 December on the commit
+- `runtime_budget_report.pdf`: the full report (31 pages): design, proofs, accuracy, performance, profiling of the
+  FP64 promotion, large matrices, the promotion pool prototype, and the checks of 11 December on the code
   (reproduction, the budgets with the pool, growth with NT, and why D2 and D8 exceed the tolerance at 1e-8).
+  Evaluated: 367ae9c (all of the code); the PR head baa781d adds only documentation and scripts/test_CI.sh.
 - `fig/`: the figures of the report as PNG.
