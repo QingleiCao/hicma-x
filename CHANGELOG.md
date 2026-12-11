@@ -38,9 +38,14 @@
 - Refused outside kinds 8 and 9 with static decisions, with `--energy 0`,
   `--fixedacc 0`, low-rank tiles (`--band_dense` below NT), or without the
   calibration (E8 too where FP8 runs). See TESTS.md, "Energy budget".
+- Kinds 8 and 9 print an `Energy model:` line after each factorization, the
+  share of the GEMMs in each precision. Where the all-FP8 calibration run
+  fails (its energy is too low), completed runs with FP8 GEMMs give E8 by
+  least squares from these shares.
 - New CTest and `test_CI.sh` cases `energy_budget_invalid`,
-  `energy_budget_fixedacc0`, `energy_budget_bad_cal` and `gpu_energy_budget`
-  (which requires the plan's line and a passed check).
+  `energy_budget_fixedacc0`, `energy_budget_bad_cal`, `gpu_energy_budget`
+  (which requires the plan's line and a passed check) and `gpu_energy_gemms`
+  (the `Energy model:` line).
 
 ### Run-time precision decisions (kind 10): norm records from the host copy
 
