@@ -131,6 +131,9 @@ parsec_context_t * hicma_parsec_init( int argc, char ** argv,
     /* Step 6: Create and configure PaRSEC execution context */
     parsec = hicma_parsec_setup_parsec(argc, argv, params);
 
+    /* Step 6b: Open the energy counters (after the GPUs are set up) */
+    hicma_parsec_energy_init(params);
+
     /* Step 7: Display initial parameter configuration for verification */
     hicma_parsec_params_print_initial(params);
 
@@ -466,6 +469,11 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
         memset(params->nb_datatype_conversions, 0,
                (size_t)params->counter_stride * sizeof(uint64_t));
     }
+    /* Per-tile POTRF info: a failure of an earlier factorization must not
+     * make the TRSMs of this one skip their tiles (hicma_parsec_potrf_failed) */
+    if( NULL != params->info_gpu ) {
+        memset(params->info_gpu, 0, (size_t)params->NT * sizeof(int));
+    }
 
     /* --runtime_budget 3: every tile starts with its whole error budget */
     if( NULL != params->budget_used ) {
@@ -488,6 +496,7 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     struct timeval tstart;
     gettimeofday(&tstart, NULL);
     params->start_time_potrf = tstart.tv_sec + tstart.tv_usec / 1.0e6;
+    hicma_parsec_energy_start( params );
 
     /* Seed skipped/zero-rank tiles; POTRF and TRSM overwrite executed tiles
      * with the precision of their final physical representation. */
@@ -570,10 +579,14 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     struct timeval tend;
     gettimeofday(&tend, NULL);
     double cholesky_time = tend.tv_sec + tend.tv_usec / 1.0e6 - params->start_time_potrf;
+    double energy_joules[HICMA_ENERGY_NB];
+    hicma_parsec_energy_stop( params, energy_joules );
     
-    /* Update best execution time if this run was faster */
+    /* Update best execution time if this run was faster; the energy columns
+     * of the R-LO line come from the same run */
     if( params->time_hicma == 0.0 || params->time_hicma > cholesky_time ) { 
         params->time_hicma = cholesky_time; 
+        memcpy( params->energy_joules, energy_joules, sizeof(energy_joules) );
     }
     
     /* Display comprehensive performance metrics and statistics */
@@ -586,6 +599,24 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                 params->HNB, params->P, params->Q, params->gpus, params->NB, params->N, params->kind_of_cholesky, params->sparse, params->left_looking,
                 params->nb_dense_dp, params->nb_dense_sp, params->nb_dense_hp, params->nb_dense_fp8, params->nb_low_rank_dp, params->nb_low_rank_sp,
                 params->adaptive_memory, params->gflops=(params->flops/1e12)/params->time_hicma));
+
+    /* Energy of this run (rank 0 has the sums over the nodes). The total needs
+     * the CPU packages and, in a GPU run, the GPUs; DRAM is added when there is
+     * a counter for it (many AMD CPUs have none). */
+    if( 0 == params->rank && (energy_joules[HICMA_ENERGY_GPU] >= 0.0 || energy_joules[HICMA_ENERGY_PKG] >= 0.0) ) {
+        double total = -1.0, power = -1.0;
+        if( energy_joules[HICMA_ENERGY_PKG] >= 0.0 && (energy_joules[HICMA_ENERGY_GPU] >= 0.0 || 0 == params->gpus) ) {
+            total = energy_joules[HICMA_ENERGY_PKG];
+            if( energy_joules[HICMA_ENERGY_GPU] > 0.0 ) total += energy_joules[HICMA_ENERGY_GPU];
+            if( energy_joules[HICMA_ENERGY_DRAM] > 0.0 ) total += energy_joules[HICMA_ENERGY_DRAM];
+            power = total / cholesky_time;
+        }
+        printf("[****] ENERGY(J) %12.1f : hicma_parsec_cholesky\tgpu= %.1f cpu_pkg= %.1f dram= %.1f "
+               "average_power= %.1f W (-1: not measured)\n",
+               total, energy_joules[HICMA_ENERGY_GPU], energy_joules[HICMA_ENERGY_PKG],
+               energy_joules[HICMA_ENERGY_DRAM], power);
+        fflush(stdout);
+    }
 
 #if PRINT_PROCESS_EXE_TIME
     /* Calculate per-process execution time statistics */
@@ -617,11 +648,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     int ginfo = params->info;
     
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    /* Allocate memory for GPU error information across all tiles */
+    /* Per-tile POTRF info: written by the GPU POTRF and by the recursive CPU
+     * POTRF, so read it with or without GPUs */
     int *gpotrf_info = calloc(params->NT, sizeof(int));
-    if( params->gpus > 0) {
-        memcpy( (void*)gpotrf_info, (void*)params->info_gpu, params->NT*sizeof(int) );
-    }
+    memcpy( (void*)gpotrf_info, (void*)params->info_gpu, params->NT*sizeof(int) );
 #endif 
 
 #if defined(PARSEC_HAVE_MPI)
@@ -631,10 +661,8 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
         MPI_Allreduce( &params->info, &ginfo, 1, MPI_INT, MPI_MAX, (MPI_Comm)parsec->comm_ctx );
         
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-        /* Reduce GPU error information across all processes if GPUs are used */
-        if( params->gpus > 0) {
-            MPI_Allreduce( params->info_gpu, gpotrf_info, params->NT, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-        }
+        /* Reduce the per-tile POTRF info across all processes */
+        MPI_Allreduce( params->info_gpu, gpotrf_info, params->NT, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
 #endif
     }
 #endif
@@ -696,13 +724,11 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    if( params->gpus > 0) {
-        /* Process GPU error information and map to global error index */
-        for(int i = 0; i< params->NT; i++) {
-            if(gpotrf_info[i] > 0) {
-                ginfo = gpotrf_info[i] + i * params->NB;
-                break;
-            }
+    /* Map the first per-tile POTRF failure to a global error index */
+    for(int i = 0; i< params->NT; i++) {
+        if(gpotrf_info[i] > 0) {
+            ginfo = gpotrf_info[i] + i * params->NB;
+            break;
         }
     }
     /* Clean up GPU error information array */
@@ -853,6 +879,7 @@ void hicma_parsec_fini( parsec_context_t* parsec,
 
     /* Display final computation statistics and results */
     hicma_parsec_params_print_final( argc, argv, params, analysis );
+    hicma_parsec_energy_fini( params );
 
     /* Deallocate all memory resources used by HiCMA */
     hicma_parsec_free_memory( parsec, data, params, params_kernel, analysis );

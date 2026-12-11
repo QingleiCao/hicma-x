@@ -73,6 +73,13 @@ if(HICMA_PARSEC_HAVE_CUDA)
         add_executable(${name} ${src})
         target_link_libraries(${name} ${LD_LIB_CUDA_TARGETS})
     endforeach()
+
+    # nvcc links these: the toolkit's library directory is one of its implicit
+    # link directories, which CMake leaves out of the rpath, so they would start
+    # only with CUDA on LD_LIBRARY_PATH (libcublas.so.12: not found).
+    set_property(TARGET testing_mx_quant testing_mx_native testing_dgemv_gpu
+                        testing_dgemm_gpu testing_gemm_gpu
+                 APPEND PROPERTY BUILD_RPATH ${CUDAToolkit_LIBRARY_DIR})
 endif()
 
 if(HICMA_PARSEC_HAVE_HIP)
@@ -169,6 +176,21 @@ if(TEST runtime_budget_invalid)
 endif()
 # two ranks
 hicma_add_test(potrf_dense_fp64_np2    2 ${P} ${COMMON})
+# The energy columns of the R-LO line (hicma_parsec_energy.c): three numbers
+# before the --gemm_sp and --mx_format names, -1 each with --energy 0 or
+# HICMA_ENERGY=0. The readings depend on the machine, so only the layout is
+# checked.
+hicma_add_test(energy_rlo_np2          2 ${P} ${COMMON})
+hicma_add_test(energy_off_np2          2 ${P} ${COMMON} --energy 0)
+hicma_add_test(energy_env_off_np2      2 ${P} ${COMMON})
+if(TEST energy_rlo_np2)
+    set_tests_properties(energy_rlo_np2 PROPERTIES
+        PASS_REGULAR_EXPRESSION "R-LO .* -?[0-9]+\\.[0-9] -?[0-9]+\\.[0-9] -?[0-9]+\\.[0-9] [^ ]+ [^ ]+ GITHASH:")
+    set_tests_properties(energy_off_np2 PROPERTIES
+        PASS_REGULAR_EXPRESSION "R-LO .* -1\\.0 -1\\.0 -1\\.0 [^ ]+ [^ ]+ GITHASH:")
+    set_tests_properties(energy_env_off_np2 PROPERTIES ENVIRONMENT "HICMA_ENERGY=0"
+        PASS_REGULAR_EXPRESSION "R-LO .* -1\\.0 -1\\.0 -1\\.0 [^ ]+ [^ ]+ GITHASH:")
+endif()
 hicma_add_test(potrf_tlr_dp_band2_np2  2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2)
 hicma_add_test(potrf_runtime_np2       2 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7)
 hicma_add_test(potrf_sparse_np2        2 ${P} ${COMMON} --sparse 1)

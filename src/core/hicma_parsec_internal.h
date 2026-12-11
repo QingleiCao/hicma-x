@@ -674,6 +674,7 @@ typedef struct hicma_parsec_params_s {
     int adaptive_decision;    /**< Enable adaptive tile format decisions */
     int adaptive_decision_runtime;    /**< Enable adaptive tile format decisions during runtime */
     int runtime_budget;       /**< --runtime_budget: how the run-time decisions share a tile's error budget among its GEMMs (0 each the whole budget, 1 each 1/n, 2 each 1/sqrt(n), 3 each an equal share of what the earlier GEMMs left) */
+    int decision_fill;        /**< Static decisions: raise tiles to the precision of their strongest update (fill-in) */
     int adaptive_memory;      /**< Enable adaptive memory allocation: 0=memory allocated once; 1=memory reallocated per tile after precision decision */
     int arena_pinned_memory;  /**< Use pinned host memory for arenas when GPUs are enabled */
     int lookahead;            /**< Lookahead depth */
@@ -821,6 +822,9 @@ typedef struct hicma_parsec_params_s {
     double time_decision_kernel; /**< Kernel decision time */
     double time_decision_sender; /**< Sender decision time */
     double time_syrk_app;     /**< SYRK application time */
+    int energy_enabled;       /**< --energy: read the energy counters (1, default) or not (0); HICMA_ENERGY=0 sets the default to 0 */
+    void *energy;             /**< Energy counters (hicma_parsec_energy.c), NULL before hicma_parsec_energy_init and when --energy 0 */
+    double energy_joules[3];  /**< GPU, CPU package and DRAM energy (J) of the run time_hicma comes from; -1: not measured */
 
     /* ========================================================================
      * Memory usage tracking

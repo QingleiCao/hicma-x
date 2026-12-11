@@ -375,6 +375,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"adaptive_decision", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach", 0, &params->adaptive_decision},
         {"adaptive_decision_runtime", "0: disabled; ~0: adaptive_decision of each tile's format using norm approach during runtime", 0, &params->adaptive_decision_runtime},
         {"runtime_budget", "Run-time decisions (--adaptive_decision_runtime 1): how the n GEMMs into tile (m, n), one per k < n, share the tile's error budget. 0 (default): each GEMM is held to the whole budget, so their errors can add up to n times it; 1: each to 1/n of it (the tile stays within its budget in the worst case); 2: each to 1/sqrt(n) of it (errors that add up like a random walk); 3: each to an equal share of what the earlier GEMMs into the tile left (the tile stays within its budget in the worst case, and what a GEMM does not use passes to the later ones). 1, 2 and 3 run more GEMMs in a higher precision", 0, &params->runtime_budget},
+        {"decision_fill", "Static adaptive decisions (kinds 8, 9): 1 raise each tile to the precision of its strongest update, so tiles that receive fill-in are not left in the lowest precision; 0 (default): norm rule only", 0, &params->decision_fill},
         {"adaptive_memory", "0: memory allocated once; 1: memory reallocated per tile after precision decision", 0, &params->adaptive_memory},
         {"fp8", "FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP)", 0, &params->fp8},
         {"fp8_scaling", "FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled", 0, &params->fp8_scaling},
@@ -398,6 +399,7 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
         {"enable_stochastic_rounding", "Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10", 0, &params->enable_stochastic_rounding},
         {"nruns", "Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse", 0, &params->nruns},
         {"accumulation_fp32", "TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1)", 0, &params->accumulation_fp32},
+        {"energy", "Read the GPU, CPU package and DRAM energy counters around every Cholesky and print the ENERGY(J) line: 1 on, 0 off (the R-LO energy columns are then -1); default: on, or off with HICMA_ENERGY=0 in the environment. Rank 0's value is used everywhere", 3, &params->energy_enabled},
         
         // Kernel parameters
         {"time_slots", "Time slots in kernels", 0, &params->time_slots},
@@ -813,6 +815,7 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->adaptive_decision = 0;          // Disable adaptive tile format decision (0=disabled, >0=enabled)
     params->adaptive_decision_runtime = 0;  // Disable adaptive tile format decision during runtime (0=disabled, >0=enabled)
     params->runtime_budget = 0;             // Run-time decisions: each GEMM is held to the whole tile budget
+    params->decision_fill = 0;              // Static decisions: 1 raises tiles that receive fill-in (hicma_parsec_decision_fill_in)
     params->fp8_scaling = 1;                // Scale FP8 GEMM operands per tile (0=unscaled)
     params->mx_format_name = NULL;          // --mx_format (NULL = none)
     params->mx_format = HICMA_MX_NONE;      // Format of the FP8 tier: FP8 E4M3 scaled per tile
@@ -881,6 +884,10 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
     params->enable_stochastic_rounding = 0; // Disable stochastic rounding by default
     params->nruns = 1;                      // Number of execution runs (for performance measurement) 
     params->accumulation_fp32 = 0;          // False
+    {   /* Energy counters (hicma_parsec_energy.c): on unless HICMA_ENERGY=0; --energy overrides */
+        const char *energy_env = getenv("HICMA_ENERGY");
+        params->energy_enabled = !(NULL != energy_env && 0 == strcmp(energy_env, "0"));
+    }
 
     /* ===========================================
      * Kernel-specific parameters
@@ -2037,6 +2044,8 @@ void hicma_parsec_params_print_final( int argc, char **argv,
         printf("%lu %lu %lu %lu %lu %lu %lu ", params->nb_gemms[DENSE_DP*params->counter_stride], params->nb_gemms[DENSE_SP*params->counter_stride], params->nb_gemms[DENSE_HP*params->counter_stride], params->nb_gemms[LOW_RANK_DP*params->counter_stride], params->nb_gemms[LOW_RANK_SP*params->counter_stride], params->nb_gemms[DENSE_FP8*params->counter_stride], params->nb_datatype_conversions[0]);
         printf("%d ", params->arena_pinned_memory);
         printf("%d ", params->accumulation_fp32);
+        printf("%.1f %.1f %.1f ", params->energy_joules[HICMA_ENERGY_GPU], params->energy_joules[HICMA_ENERGY_PKG],
+               params->energy_joules[HICMA_ENERGY_DRAM]);
         printf("%s %s ", hicma_gemm_sp_names[params->gemm_sp], hicma_mx_formats[params->mx_format].name);
         printf("GITHASH:%s ", HICMA_PARSEC_REVISION);
         printf("\"");
@@ -2506,6 +2515,17 @@ int hicma_parsec_params_check( hicma_parsec_params_t *params )
 
     /* If sparse, disabled auto_band tuning and set band_size_dense to 1 */ 
     if( params->sparse ) {
+        /* --sparse selects the double-precision kinds 6/7 (above), which have
+         * no single-precision workspaces or FP64->FP32 conversion: the
+         * adaptive decisions would mark tiles LOW_RANK_SP that they cannot run */
+        if( params->adaptive_decision || params->adaptive_decision_runtime ) {
+            if( 0 == params->rank ) {
+                fprintf(stderr, RED "ERROR: --sparse %d runs the double-precision Cholesky kind %d: "
+                        "--adaptive_decision and --adaptive_decision_runtime are not supported with it\n" RESET,
+                        params->sparse, params->kind_of_cholesky);
+            }
+            exit(1);
+        }
         params->auto_band = 0;
         params->band_size_dense_dp = 1;
         params->band_size_dense_sp = 1;
