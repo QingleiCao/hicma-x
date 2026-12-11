@@ -57,10 +57,15 @@
   communication. It prints an `Energy plan:` line, and after each
   factorization an `ENERGY_BUDGET(J)` line with the budget, the predicted
   and the measured energy. `R-LO` and `--check` use the chosen tolerance.
-- Refused outside kinds 8 and 9 with static decisions, with `--energy 0`, or
-  without the calibration. See TESTS.md, "Energy budget".
-- New CTest and `test_CI.sh` cases `energy_budget_invalid` and
-  `gpu_energy_budget`.
+- A lower precision is not always cheaper, so the tolerance is found by a
+  scan in steps of 5 %, refined in the step that fits; when none fits, the
+  plan runs at the tightest tolerance with the lowest prediction.
+- Refused outside kinds 8 and 9 with static decisions, with `--energy 0`,
+  `--fixedacc 0`, low-rank tiles (`--band_dense` below NT), or without the
+  calibration (E8 too where FP8 runs). See TESTS.md, "Energy budget".
+- New CTest and `test_CI.sh` cases `energy_budget_invalid`,
+  `energy_budget_fixedacc0`, `energy_budget_bad_cal` and `gpu_energy_budget`
+  (which requires the plan's line and a passed check).
 
 ### Run-time precision decisions (kind 10): norm records from the host copy
 
