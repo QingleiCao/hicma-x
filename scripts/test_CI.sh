@@ -170,6 +170,7 @@ run lapack_tile_convert_np2 2 ./tests/testing_lapack_tile
 run matrix_sum              1 ./tests/testing_matrix_sum
 run matrix_sum_np2          2 ./tests/testing_matrix_sum
 run_refused tensor_gemm_invalid "give exactly one FP16 GEMM variant" $P $COMMON --tensor_gemm 0x18
+run_refused energy_budget_invalid "needs --kind_of_cholesky 8 or 9" $P $COMMON --energy_budget 100 --energy_calibration 100,50,25
 
 # 3-D RBF mesh (needs the SARS-CoV-2 mesh shipped with stars-h)
 if [ -f "$MESH" ]; then
@@ -192,6 +193,7 @@ if [ "$GPUS" -gt 0 ]; then
     # FP32 diagonal tiles at NB = 512: cusolverDnSpotrf's larger workspace on a V100
     run gpu_fp8_sp_nb512        1 $P --kind_of_problem 2 --N 4096 --NB 512 --gpus $GPUS --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 $HPV
     run gpu_runtime_decision    1 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
+    run gpu_energy_budget       1 $P $G --kind_of_cholesky 8 --adaptive_decision 1 --fixedacc 1e-10 --energy_budget 80 --energy_calibration 100,50,25,15 --check_tol 1e-5
     run gpu_runtime_admem       1 $P $G --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7
     # kind 10, GEMM operands from another GPU of the rank and from another rank
     run_norm_verify gpu_runtime_2gpu 1 $P --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1 --adaptive_decision_runtime 1 --check_tol 1e-7

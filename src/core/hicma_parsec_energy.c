@@ -381,3 +381,74 @@ void hicma_parsec_energy_fini(hicma_parsec_params_t *params)
     free(en);
     params->energy = NULL;
 }
+
+/* ------------------------------------------------------------------------ *
+ * --energy_budget: plan the static decisions                               *
+ * ------------------------------------------------------------------------ */
+
+/* Predicted energy of the static decisions at tolerance tol: sum_p f_p E_p */
+static double energy_plan_predict(const hicma_parsec_params_t *params, double tol, uint16_t *work,
+                                  double shares[HICMA_DECISION_NB_DENSE])
+{
+    double g[HICMA_DECISION_NB_DENSE], total = 0.0, e = 0.0;
+    hicma_parsec_decision_static_gemms(params, tol, work, g);
+    for( int p = 0; p < HICMA_DECISION_NB_DENSE; p++ ) total += g[p];
+    for( int p = 0; p < HICMA_DECISION_NB_DENSE; p++ ) {
+        /* No GEMM at all (NT < 3): the FP64 run */
+        shares[p] = (total > 0.0) ? g[p] / total : (0 == p);
+        if( shares[p] > 0.0 ) e += shares[p] * params->energy_cal[p];
+    }
+    return e;
+}
+
+void hicma_parsec_energy_plan(hicma_parsec_params_t *params)
+{
+    static const char *names[HICMA_DECISION_NB_DENSE] = { "FP64", "FP32", "FP16", "FP8" };
+    const double asked = params->fixedacc;
+    const double target = params->energy_budget * (1.0 - params->energy_margin);
+    double shares[HICMA_DECISION_NB_DENSE];
+    uint16_t *work = malloc((size_t)params->NT * params->NT * sizeof(uint16_t));
+
+    /* The lowest precision the decisions can choose; every off-diagonal tile
+     * takes it once tol > NT * eps (a tile's norm is at most the global one) */
+    int fp8 = HAVE_FP8 && params->fp8_enabled && params->gpus > 0;
+    int hp = HAVE_HP && (params->gpus > 0 || HAVE_HP_CPU);
+    double eps_low = fp8 ? params->lp_eps : (hp ? HICMA_EPS_HP(params) : EPS_SP);
+    if( fp8 && params->energy_cal[3] <= 0.0 ) {
+        if( 0 == params->rank )
+            fprintf(stderr, RED "--energy_budget: FP8 tiles can occur here: --energy_calibration needs a fourth energy, E8\n" RESET);
+        exit(1);
+    }
+
+    double tol = asked, e = energy_plan_predict(params, asked, work, shares);
+    const char *note = "";
+    if( e > target ) {
+        double lo = asked, hi = 2.0 * params->NT * eps_low;
+        if( hi < asked ) hi = asked;
+        if( energy_plan_predict(params, hi, work, shares) > target ) {
+            tol = hi;
+            note = " (below the lowest prediction: every off-diagonal tile in the lowest precision)";
+        } else {
+            /* The prediction does not grow with tol: bisect in log(tol) for the
+             * smallest that fits, to 0.1 % */
+            while( hi / lo > 1.001 ) {
+                double mid = sqrt(lo * hi);
+                if( energy_plan_predict(params, mid, work, shares) <= target ) hi = mid; else lo = mid;
+            }
+            tol = hi;
+        }
+        e = energy_plan_predict(params, tol, work, shares);
+    }
+    free(work);
+
+    params->fixedacc_asked = asked;
+    params->fixedacc = tol;
+    params->energy_predicted = e;
+    if( 0 == params->rank ) {
+        printf("Energy plan: budget %.1f J, margin %.0f %% -> --fixedacc %.3e (asked %.3e), predicted %.1f J%s; GEMMs",
+               params->energy_budget, 100.0 * params->energy_margin, tol, asked, e, note);
+        for( int p = 0; p < HICMA_DECISION_NB_DENSE; p++ ) printf(" %s %.1f %%", names[p], 100.0 * shares[p]);
+        printf("\n");
+        fflush(stdout);
+    }
+}

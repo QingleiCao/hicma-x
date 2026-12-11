@@ -289,6 +289,24 @@ void get_decisions(uint16_t *decisions, size_t size,
 void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
         hicma_parsec_decision_enum_t *new_decision, double norm_tile, int m, int n);
 
+/** Dense precisions counted by hicma_parsec_decision_static_gemms: FP64, FP32, FP16/BF16, FP8 */
+#define HICMA_DECISION_NB_DENSE 4
+
+/**
+ * @brief GEMMs per precision of the static decisions at a tolerance
+ *
+ * Makes, into work (NT x NT), the decisions hicma_parsec_decisions_update
+ * would make with --fixedacc tol (the norm rule, the kind 9 cap at FP32, and
+ * the fill-in of --decision_fill), from params->decisions as set by
+ * hicma_parsec_decision_init and the tile norms, and counts the GEMMs of kinds
+ * 8 and 9 per precision: GEMM (m, n, k), k < n, runs in the precision of C(m, n).
+ * Local: no communication, the same on every rank.
+ *
+ * @param[out] gemms FP64, FP32, FP16/BF16 and FP8 GEMMs
+ */
+void hicma_parsec_decision_static_gemms(const hicma_parsec_params_t *params, double tol,
+        uint16_t *work, double gemms[HICMA_DECISION_NB_DENSE]);
+
 /**
  * @brief Precision of one GEMM of the run-time decisions into tile (m, n)
  *

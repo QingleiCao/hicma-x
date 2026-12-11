@@ -59,6 +59,20 @@ void hicma_parsec_energy_stop(hicma_parsec_params_t *params, double joules[HICMA
 /** @brief Close the counters (collective over MPI_COMM_WORLD) */
 void hicma_parsec_energy_fini(hicma_parsec_params_t *params);
 
+/**
+ * @brief --energy_budget: choose the tolerance of the static decisions
+ *
+ * Kinds 8 and 9 run GEMM (m, n, k) in the precision of C(m, n), so the static
+ * decisions give the share f_p of the GEMMs in each precision before the
+ * factorization. The energy is predicted as sum_p f_p E_p, E_p the energy of
+ * the uniform-precision factorization in p (--energy_calibration). The plan
+ * takes the tightest tolerance, no tighter than --fixedacc, whose prediction
+ * is at most the budget less --energy_margin, and sets params->fixedacc to it
+ * (params->fixedacc_asked keeps the value given). Local and the same on every
+ * rank: call where the tile norms are known, before the decisions are made.
+ */
+void hicma_parsec_energy_plan(hicma_parsec_params_t *params);
+
 #ifdef __cplusplus
 }
 #endif
