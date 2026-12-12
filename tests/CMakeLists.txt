@@ -294,6 +294,17 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
             set_tests_properties(gpu_ir_fp64_lanczos PROPERTIES PASS_REGULAR_EXPRESSION
                 "IR_spectrum run= 0 k= [0-9]+ ritz_min= [^ ]+ ritz_max= [^ ]+ dev1= (0\\.000e\\+00|[0-9.]+e-(0[89]|[1-9][0-9]))")
         endif()
+        # --ir_gpu_direct 1 refuses kind 9 (it reads the diagonal tiles of F in
+        # FP32), and reports a factorization that breaks down (an FP16 factor,
+        # no shift, of the matrix with the nugget 1e-6) as status=breakdown
+        hicma_add_test(gpu_ir_direct_refused_kind9 1 ${PIR} ${IRG} --kind_of_cholesky 9 --band_dense_sp 1 --ir 1 --ir_gpu_direct 1)
+        hicma_add_test(gpu_ir_direct_breakdown 1 ${PIR} --kind_of_problem 2 --N 4096 --NB 512 --noise 1e-6 --gpus 1 --fp8 0
+                       --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --ir 1 --ir_scale 0 --ir_gpu_direct 1 ${HP_VARIANT})
+        if(TEST gpu_ir_direct_breakdown)
+            set_tests_properties(gpu_ir_direct_refused_kind9 PROPERTIES PASS_REGULAR_EXPRESSION
+                "iterative refinement needs one process with GPUs, --kind_of_cholesky 5 or 10")
+            set_tests_properties(gpu_ir_direct_breakdown PROPERTIES PASS_REGULAR_EXPRESSION "status= breakdown")
+        endif()
     endif()
     hicma_add_test(gpu_trmm_adaptive     1 ${T} --N 2000 --K 1500 --NB 256 --gpus 1 --check 1 --adaptive_decision 1 --fixedacc 1e-4)
     if(HICMA_PARSEC_HAVE_CUDA)
