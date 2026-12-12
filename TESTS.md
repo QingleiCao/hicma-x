@@ -434,6 +434,202 @@ loses positive definiteness at 1e-2.
 `docs/gb200-configurations.md` lists six configurations for applications on
 GB200 and how to run them, with their residuals and throughput.
 
+## Energy of the factorization
+
+Every Cholesky reports the energy it used, from the hardware counters read
+at its start and at its end:
+
+```
+[****] ENERGY(J)       1614.5 : hicma_parsec_cholesky	gpu= 1036.2 cpu_pkg= 476.2 dram= 102.1 average_power= 439.6 W (-1: not measured)
+```
+
+(FP64, N = 40960, one V100.) On that node the three
+values agreed within 0.5 % with an external sampler that read the same
+counters every 20 ms, for FP64, kind 10 and two processes sharing a GPU.
+
+- `gpu`: the NVML energy counter of the NVIDIA GPUs the processes use
+  (Volta and later). NVML comes with the driver and is opened at run time:
+  a build needs no NVML, and where it is missing the GPU energy is not
+  measured.
+- `cpu_pkg`, `dram`: the RAPL counters of every CPU package (Intel, AMD)
+  through the perf `power` PMU. They need
+  `kernel.perf_event_paranoid` at 0 or below (no root otherwise). Some CPUs
+  have no DRAM counter.
+- One process per node reads the node's counters, so a GPU that two
+  processes share counts once; rank 0 prints the sums over the nodes.
+  The CPU package and DRAM values are given only when every node read
+  them, so a sum never leaves a node out. `--verbose 1` says at start-up
+  which counters are read and, if not, why.
+- The total and `average_power` need the CPU packages and, in a GPU run,
+  the GPUs (-1 otherwise); DRAM is added where it has a counter.
+- The counters cover whole devices and packages: their idle power and any
+  other process on them count too.
+- The `R-LO` line has the three values (J) in the three columns before the
+  `--gemm_sp` name, for the run whose time it reports (the fastest one with
+  `--nruns`). -1 means not measured.
+- `--energy 0` turns the reading off: no counter is opened, no
+  `ENERGY(J)` line is printed, and the three `R-LO` columns are -1.
+  `HICMA_ENERGY=0` in the environment does the same where the command line
+  cannot be changed; `--energy 1` overrides it. Rank 0's setting is used on
+  every rank. HIP builds do not measure the GPU
+  energy yet, and the CPU counters are read on Linux only.
+
+### Energy budget (`--energy_budget`)
+
+With the static decisions of kinds 8 and 9 (`--adaptive_decision 1`),
+`--energy_budget <J>` chooses the tolerance of the decisions so that the
+factorization's predicted energy fits the budget:
+
+1. **Calibrate** once per node type, N, NB and number of GPUs: run the
+   uniform-precision factorizations and take the `ENERGY(J)` totals (the
+   median of `--nruns 3` is steadier than one run). With `NT = N / NB`:
+
+   ```
+   RUN="--N 40960 --NB 1024 --kind_of_problem 3 --gpus 1 --nruns 3"; NT=40
+   U="--kind_of_cholesky 8 --adaptive_decision 0 --fp8 0"
+   ./tests/testing_potrf_tlr $RUN $U --band_dense_dp $NT                                    # E64
+   ./tests/testing_potrf_tlr $RUN $U --band_dense_dp 1 --band_dense_sp $NT                  # E32
+   ./tests/testing_potrf_tlr $RUN $U --band_dense_dp 1 --band_dense_sp 1 --band_dense_hp $NT # E16
+   ./tests/testing_potrf_tlr $RUN --kind_of_cholesky 8 --adaptive_decision 0 --fp8 1 \
+       --band_dense_dp 1 --band_dense_sp 1 --band_dense_hp 1                                 # E8, where FP8 runs
+   ```
+
+   All four use kind 8, the code the plan runs (E64 is not the default
+   kind's FP64 run), and the same options otherwise.
+   The E8 run must complete: when the matrix cannot be factorized with
+   every off-diagonal tile in FP8, it stops early and its energy is too low
+   (see the results below). Take E8 then from completed runs with FP8
+   GEMMs: run kind 8 with `--adaptive_decision 1 --fp8 1` at the loosest
+   tolerances at which the factorization completes (two are enough). Kinds
+   8 and 9 print the share of the GEMMs in each precision after each
+   factorization, the f_p of the model below:
+
+   ```
+   ./tests/testing_potrf_tlr $RUN --kind_of_cholesky 8 --adaptive_decision 1 --fp8 1 --fixedacc 1e-2
+   Energy model: GEMMs FP64 0.0 % FP32 0.0 % FP16 49.7 % FP8 50.3 % (this run's decisions)
+   ```
+
+   With E_i the `ENERGY(J)` median of run i and its shares as fractions,
+   the least-squares E8 is
+
+   ```
+   E8 = sum_i f8_i (E_i - f64_i E64 - f32_i E32 - f16_i E16) / sum_i f8_i^2
+   ```
+
+   Fit E32 and E16 the same way where the uniform runs predict mixed runs
+   poorly (N = 61440 below): run kind 8 with `--adaptive_decision 1` at
+   three tolerances that span the mix of FP32 and FP16 GEMMs the plans will
+   use (1e-7, 1e-5 and 1e-3 there: 25 to 90 % FP16 GEMMs), and with
+   y_i = E_i - f64_i E64 (E64 from the uniform run) solve
+
+   ```
+   S11 = sum_i f32_i^2   S12 = sum_i f32_i f16_i   S22 = sum_i f16_i^2
+   T1 = sum_i f32_i y_i  T2 = sum_i f16_i y_i      D = S11 S22 - S12^2
+   E32 = (S22 T1 - S12 T2) / D                     E16 = (S11 T2 - S12 T1) / D
+   ```
+
+   For kind 9, the kind 8 calibration served as well as kind 9 uniform runs
+   on an H100.
+
+2. **Plan**: add `--kind_of_cholesky 8 --adaptive_decision 1 --energy_budget B
+   --energy_calibration E64,E32,E16[,E8]`. Kinds 8 and 9 run every GEMM into
+   tile C(m, n) in C's precision, so the decisions give the share f_p of the
+   GEMMs in each precision before the factorization starts, and the energy
+   is predicted as the sum of f_p E_p. The plan takes the tightest tolerance,
+   no tighter than `--fixedacc`, whose prediction is at most the budget less
+   `--energy_margin` (default 5 %), and runs with it:
+
+   ```
+   Energy plan: budget 1306.5 J, margin 5.0 % -> --fixedacc 6.602e-07 (asked 1.000e-10), predicted 1241.2 J; GEMMs FP64 0.0 % FP32 71.0 % FP16 29.0 % FP8 0.0 %
+   [****] ENERGY_BUDGET(J)       1306.5 : hicma_parsec_cholesky	predicted= 1241.2 measured= 1211.7 fixedacc= 6.602e-07 asked= 1.000e-10 (-1: not measured)
+   ```
+
+   (N = 61440, one H100, `--fp8 0`, budget 0.85 of the kind 8 FP64 energy.)
+
+   The `R-LO` line and `--check` use the tolerance the plan chose, and every
+   `--nruns` run plans from the `--fixedacc` given. A lower precision is not
+   always cheaper (FP32 GEMMs used slightly more energy than FP64 ones on the
+   H100 below), so the plan scans the tolerance from `--fixedacc` upwards in
+   steps of 5 % and refines the first that fits. When none fits, it says so
+   and runs at the tightest tolerance predicted within `--energy_margin` of
+   the lowest prediction: the model cannot tell a looser one from it, and
+   the loosest can lose the factorization (FP8, below). With
+   `--energy_margin 0` this is the tolerance with the lowest prediction.
+
+- The plan is made on every rank from the tile norms, with no
+  communication: a few hundred predictions of O(NT^2) each, milliseconds
+  at NT = 40 (with `--decision_fill 1` each prediction is O(NT^3)).
+- Refused: `--fixedacc 0`, `--band_dense` below NT (low-rank tiles), and,
+  where FP8 runs, a calibration without E8.
+- The tolerance is a target, as `--fixedacc` is: the residual can come out
+  slightly above it.
+- Results on one H100 PCIe (hexane, node to itself, 3-D squared
+  exponential, NB 1024, kind 8 calibration, median of 3 or 5 runs; budgets
+  as fractions of the kind 8 FP64 energy):
+  - N = 40960, no FP8: measured -4.7 to +5.0 % of the prediction for
+    budgets 0.45 to 0.95, the median within every budget, and the plan's
+    tolerance at least as tight as the tightest of 1e-10, 1e-9, ..., 1e-3
+    whose measured energy fit.
+  - N = 61440, no FP8: with the uniform-run calibration, measured 2.9 to
+    8.2 % below the prediction for budgets 0.45 to 0.95, every run within
+    budget, but the plan's tolerance was up to about a decade looser than
+    the grid's (6.6e-7 against 1e-7 at 0.85): the model with the uniform
+    runs over-predicts mixed runs there. In a later job, E32 and E16 fitted
+    to the runs at 1e-7, 1e-5 and 1e-3 (step 1) were 1522 and 420 J, 2.1 and
+    8.0 % below the uniform runs of the same job (whose FP16 run itself
+    moved 4 % within the job). The other five tolerances of the grid came
+    out -3.5 to +0.6 % from the fitted prediction (-7.4 to -1.3 % from the
+    uniform one). Plans from both calibrations, interleaved (2 processes of
+    5 runs each), came out -3.8 to +0.9 % from the prediction with the fit
+    and -8.0 to -2.3 % with the uniform runs, every median within the
+    budget (with the fit at least 4.1 % below it, no single run over), and
+    the fit's tolerances were 1.1 to 5.8 times tighter (4.0e-7 against
+    1.5e-6 at 0.85). The fitted values predicted the earlier job's planned
+    runs within -4.6 to 0.0 %. A fit to those planned runs, with at most
+    81 % FP16 GEMMs, under-predicted the run with 90 % by 6.9 %: fit over
+    the whole mix the plans will use.
+  - FP8 (kinds 8 and 9, N = 40960): the matrix cannot be factorized with
+    every off-diagonal tile in FP8 (not positive definite at diagonal tile
+    2), so the uniform E8 run stops early and its energy (111 J) is not a
+    calibration. Planned runs with it were up to 15 % over the prediction
+    where 30 to 40 % of the GEMMs were FP8, and at budgets 0.35 and 0.45
+    the median was over the budget itself, by 0.9 to 8.9 % (kinds 8 and
+    9). E8 fitted to two completed runs (step 1; tolerances 3e-3 and 1e-2,
+    45 and 50 % FP8 GEMMs, the rest FP16) is 161 J, against 163 J for
+    uniform FP16: FP8 GEMMs saved no energy over FP16 GEMMs here. In one
+    job, plans from the fitted and from the uniform E8 at the same budgets
+    (3 processes of 5 runs each, interleaved) came out -2.0 to +2.8 % and
+    +1.7 to +4.5 % from the prediction at budgets 0.45 to 0.95, and for
+    kind 9 at 0.45 to 0.85, -3.1 to +0.4 % and -1.4 to +2.6 %. Every
+    median at these budgets was within the budget.
+  - FP8, budgets below the FP16 energy: once E8 is right, no tolerance
+    fits (budget 0.35: 161 J predicted at best, 157 J allowed). The plan
+    used to run at the tightest tolerance with the lowest prediction, here
+    0.17 with every GEMM in FP8, where the factorization fails (kinds 8
+    and 9, budgets 0.25 and 0.35). It now runs at the tightest tolerance
+    predicted within the margin of the lowest: 1.2e-3, with 2.4 % of the
+    GEMMs in FP32, 56.7 % in FP16 and 40.9 % in FP8, and 169 J predicted.
+    In one job, all 50 runs at budgets 0.25 and 0.35 (kinds 8 and 9)
+    completed, with medians -1.7 to +1.7 % from the prediction (kind 8: 3 %
+    above uniform FP16 in the same job) and a residual of 4.5e-5. At 0.35
+    the medians were 3.7 % (kind 8) and 3.9 % (kind 9) over the budget,
+    which no tolerance could meet. The plans at the budgets that fit (0.45
+    to 0.95) were the same as before.
+  - Kind 9: plans from a kind 9 calibration and from the kind 8 one chose
+    nearly the same tolerances (6.5e-4 and 6.1e-4 at 0.45). At budgets
+    0.45, 0.65 and 0.85, the median was +0.6 to +3.1 % of the prediction
+    with the kind 8 calibration and -6.7 to +8.5 % with kind 9's own:
+    within the run-to-run variation below, the two did equally well.
+- These runs last 0.4 to 3 s, and single runs were up to 13 % from the
+  median of their plan: keep the margin. Other processes on the same GPU
+  or CPU packages count in the measured energy and make both the
+  calibration and the run unreliable. The calibration is only valid at
+  the same N, NB, GPUs and node type: scaled with N^3 from 40960 to 61440
+  it was 2 to 4 % high for FP64 and FP32 but 28 % high for FP16, whose
+  fixed costs weigh more in a shorter run.
+- Not covered: kind 10 (`--adaptive_decision_runtime 1`), whose GEMM shares
+  are decided during the factorization, and TLR (low-rank tiles).
+
 ## Options
 
 Generated from the option table in `src/core/hicma_parsec_internal.c`.
@@ -505,6 +701,10 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--enable_stochastic_rounding` | int | Stochastic rounding for the down-conversions (0 or 1); not in kinds 8, 9 and 10 |
 | `--nruns` | int | Number of Cholesky runs (default: 1); more than one needs the dense layout without --check, --auto_band, --adaptive_memory or --sparse |
 | `--accumulation_fp32` | int | TRMM: store the FP16 tiles of B in FP32 and accumulate their GEMMs in FP32 (0 or 1) |
+| `--energy_budget` | double | Kinds 8 and 9 with --adaptive_decision 1: energy in joules (the ENERGY(J) total) the factorization may use. The static decisions take the tightest tolerance, no tighter than --fixedacc, whose energy predicted from --energy_calibration fits the budget less --energy_margin. 0 (default): no plan |
+| `--energy_calibration` | string | With --energy_budget: the ENERGY(J) totals, in joules, of the uniform-precision factorizations at the same N, NB, GPUs and node type, "E64,E32,E16[,E8]": kind 8 with --adaptive_decision 0 and every off-diagonal tile in FP64, FP32, FP16 and FP8 (see "Energy budget"); FP8 is needed only when FP8 tiles can occur |
+| `--energy_margin` | double | With --energy_budget: fraction of the budget kept for the error of the energy model (default 0.05) |
+| `--energy` | flag | Read the GPU, CPU package and DRAM energy counters around every Cholesky and print the ENERGY(J) line: 1 on, 0 off (the R-LO energy columns are then -1). Default: on, or off with HICMA_ENERGY=0 in the environment. Rank 0's value is used everywhere |
 | `--time_slots` | int | Time slots in kernels |
 | `--sigma` | double | Sigma in kernels |
 | `--beta` | double | Beta in kernels |
