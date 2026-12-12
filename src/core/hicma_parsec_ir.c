@@ -78,7 +78,8 @@ void hicma_parsec_ir_print_help(void)
            "  --ir_gpu_direct        1: everything but the factorization on the GPU without the host: the tile\n"
            "                         norms, scaling and storage conversion of F from a device copy of A, the solves\n"
            "                         with the factor as stored (FP32 tiles read in FP32, FP64 arithmetic) and the\n"
-           "                         products with A; the factor is not converted. One process, one GPU (default 0)\n"
+           "                         products with A; the factor is not converted. One process, one GPU, kind 5\n"
+           "                         or 10 (default 0)\n"
            "  --ir_dump PREFIX       rank 0 writes PREFIX.run<run>.txt: tile norms, precision maps, norms of the\n"
            "                         factor's tiles and, in the run-time mode, the GEMMs per tile and precision\n"
            "  --ir_xsave FILE        rank 0 writes the first solution (N doubles)\n"
@@ -513,10 +514,13 @@ int hicma_parsec_ir_init(parsec_context_t *parsec, hicma_parsec_data_t *data,
     for( int i = 0; i < opt->nsolvers && NULL == why; i++ )
         if( opt->solvers[i] < 0 || opt->solvers[i] >= IR_NSOLVERS )
             why = "--ir values 0 (one solve), 1 (classic IR), 2 (GMRES-IR) or 3 (PCG-IR)";
+    /* Not kind 9: its factorization reads the diagonal tiles in FP32, and
+     * ir_prep_gpu.jdf builds them in FP64 (as the solves read them) */
     if( NULL == why && opt->gpu_direct
         && (opt->gpu_direct != 1 || 1 != params->nodes || params->gpus < 1 || opt->nofactor || opt->probe > 0
-            || NULL != opt->dump) )
-        why = "one process with GPUs, and no --ir_nofactor, --ir_probe or --ir_dump, with --ir_gpu_direct 1";
+            || NULL != opt->dump || DENSE_MP_GPU_FP8_SP == params->kind_of_cholesky) )
+        why = "one process with GPUs, --kind_of_cholesky 5 or 10, and no --ir_nofactor, --ir_probe or --ir_dump, "
+              "with --ir_gpu_direct 1";
     if( NULL == why && opt->nofactor && (opt->nofactor != 1 || 1 != opt->nsolvers || 3 != opt->solvers[0] || opt->shift > 0.0) )
         why = "--ir 3 alone and no --ir_shift with --ir_nofactor 1 (its preconditioner is the diagonal of A)";
 #endif
@@ -1514,7 +1518,9 @@ int hicma_parsec_ir_solve(hicma_parsec_ir_t *ir, int run)
         /* Right-hand side: b = A*x_true, or b random */
         dplasma_dplrnt(ir->parsec, 0, (parsec_tiled_matrix_t *)&ir->dcS, (unsigned long long)ir->opt.seed + trial);
         ir_gather(ir, &ir->dcS, 0 == ir->opt.rhs ? ir->xtrue : ir->b);
-        if( 0 == ir->opt.rhs ) ir_av(ir, ir->xtrue, ir->b);
+        /* b is read only by the refinement, which a breakdown skips; with
+         * --ir_gpu_direct 1 the GPU then has no tables of A (ir_gpu_tables) */
+        if( 0 == ir->opt.rhs && !ir->breakdown ) ir_av(ir, ir->xtrue, ir->b);
         for( int si = 0; si < ir->opt.nsolvers; si++ ) {
             const int solver = ir->opt.solvers[si];
             ir->n_minv = ir->n_av = 0;
