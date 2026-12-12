@@ -183,6 +183,30 @@ int hicma_parsec_convert_s2d(parsec_context_t *parsec,
                          hicma_parsec_params_t *params_tlr);
 
 /**
+ * @brief Widen the FP32-stored tiles of the dense matrix dcAd to FP64 on the GPU
+ *
+ * The GPU counterpart of hicma_parsec_convert_s2d for one process with GPUs:
+ * each tile is widened on the device and stays there, so nothing is brought
+ * back to the host and nothing is sent again. The tile codes in
+ * params_tlr->decisions are not changed.
+ *
+ * @return 0 on success; 1 if it does not apply (the caller then uses
+ *         hicma_parsec_convert_s2d); -1 if a tile could not be widened
+ */
+int hicma_parsec_convert_s2d_gpu(parsec_context_t *parsec,
+                                 hicma_parsec_data_t *data,
+                                 hicma_parsec_params_t *params_tlr);
+
+/**
+ * @brief Release the GPU copies of the tiles of uplo without bringing them back
+ *
+ * For a matrix that is about to be overwritten on the host. Every host copy
+ * becomes the valid one and every tile gets the size of element_size.
+ * Between taskpools only.
+ */
+int hicma_parsec_forget_gpu_copies(dplasma_enum_t uplo, parsec_tiled_matrix_t *A, size_t element_size);
+
+/**
  * @brief Create a new dense static datatype conversion taskpool
  * 
  * **Supported Conversion Types:**
@@ -937,6 +961,9 @@ void hicma_parsec_fp8_operand_GPU(omnicast_dtype_t src_type, int nrows, int ncol
  * scale unless 1. dst_type OMNICAST_FP8_E4M3: the FP8 GEMM operand of
  * hicma_parsec_fp8_operand_GPU (transposed, padded to hicma_fp8_ld(mb),
  * scaled per tile if fp8_scaling, scale at hicma_fp8_tile_scale(buf, mb)).
+ * mx_format other than HICMA_MX_NONE: the operand of a block-scaled GEMM
+ * (hicma_mx_operand_encode: codes, block scales, and the scale of the tile
+ * for NVFP4) whatever dst_type says.
  */
 typedef struct hicma_operand_conv_s {
     omnicast_dtype_t src_type, dst_type;
@@ -946,6 +973,7 @@ typedef struct hicma_operand_conv_s {
     uint64_t seed;
     float scale;
     int fp8_scaling;
+    int mx_format;
 } hicma_operand_conv_t;
 
 /** @brief Run the conversion cv into T (leading dimension mb) on stream */

@@ -342,16 +342,17 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
         }
     }
 
-    /* Step 11: Convert double precision to single precision for mixed precision operations */
+    /* Step 11: Convert double precision to single precision for mixed precision operations
+     * (not when the refinement has built dcAd on the GPU in its storage precisions) */
 #if !GENOMICS
-    if( params->kind_of_cholesky == DENSE_MP_BAND
+    if( !params->ir_gpu_prepared && ( params->kind_of_cholesky == DENSE_MP_BAND
             || params->kind_of_cholesky == DENSE_SP_HP_BAND
             || params->kind_of_cholesky == DENSE_TLR_MP
             || params->kind_of_cholesky == DENSE_MP_GPU
             || params->kind_of_cholesky == DENSE_MP_GPU_FP8
             || params->kind_of_cholesky == DENSE_MP_GPU_FP8_ADAPTIVE
             || params->kind_of_cholesky == DENSE_MP_GPU_FP8_SP
-      ) {
+      ) ) {
         SYNC_TIME_START();
         hicma_parsec_convert_d2s( parsec, data, params);
         SYNC_TIME_PRINT(params->rank, ("Convert D2S\n"));
@@ -368,8 +369,9 @@ int hicma_parsec_matrix_pre_analysis( parsec_context_t *parsec,
     }
 #endif
 
-    /* Step 13: GPU warmup to ensure optimal performance if GPUs are available */
-    if(params->gpus > 0) {
+    /* Step 13: GPU warmup to ensure optimal performance if GPUs are available
+     * (the tiles that the refinement built on the GPU are there already) */
+    if( params->gpus > 0 && !params->ir_gpu_prepared ) {
         parsec_tiled_matrix_t *A = hicma_parsec_matrix_A(data, params);
         SYNC_TIME_START();
         hicma_parsec_potrf_L_warmup_dense( parsec, A, params );
@@ -659,6 +661,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
             fprintf(stderr, GRN"Number_of_GEMMs: DENSE_DP= %lu DENSE_SP= %lu DENSE_HP= %lu DENSE_FP8= %lu LOW_RANK_DP= %lu LOW_RANK_SP= %lu Number_of_Datatype_Conversions= %lu\n"RESET,
                     params->nb_gemms[DENSE_DP*counter_stride], params->nb_gemms[DENSE_SP*counter_stride], params->nb_gemms[DENSE_HP*counter_stride],
                     params->nb_gemms[DENSE_FP8*counter_stride], params->nb_gemms[LOW_RANK_DP*counter_stride], params->nb_gemms[LOW_RANK_SP*counter_stride], params->nb_datatype_conversions[0]);
+            if( params->fp8_enabled ) {
+                fprintf(stderr, GRN"DENSE_FP8 GEMMs: format= %s kernel= cublasLtMatmul\n"RESET,
+                        HICMA_MX_NONE == params->mx_format ? "fp8_e4m3_tile_scaled" : hicma_mx_formats[params->mx_format].name);
+            }
         }
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
         if( params->gpus > 0 ) {

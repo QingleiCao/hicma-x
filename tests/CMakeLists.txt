@@ -21,6 +21,10 @@ set(HICMA_GPU HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
 
 # ---- Cholesky and TRMM drivers ----
 hicma_add_driver(testing_potrf_tlr testing_potrf.c)
+# Cholesky in mixed precision plus iterative refinement (dense FP64 dcAd; not in GENOMICS builds)
+if(NOT HICMA_PARSEC_GENOMICS)
+    hicma_add_driver(testing_potrf_ir testing_potrf_ir.c)
+endif()
 hicma_add_driver(testing_trmm_mp testing_trmm.c $<TARGET_OBJECTS:dplasma_tests_common>)
 hicma_add_driver(testing_trmm_performance testing_trmm_performance.c $<TARGET_OBJECTS:dplasma_tests_common>)
 hicma_add_driver(testing_trmm_performance_static testing_trmm_performance_static.c $<TARGET_OBJECTS:dplasma_tests_common>)
@@ -54,6 +58,17 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
 endif()
 
 if(HICMA_PARSEC_HAVE_CUDA)
+    # MXFP8 and NVFP4: rounding by value against the same arithmetic on the host (any CUDA GPU)
+    add_executable(testing_mx_quant testing_mx_quant.cu ${PROJECT_SOURCE_DIR}/src/core/hicma_parsec_mx.cu)
+    target_include_directories(testing_mx_quant PRIVATE ${PROJECT_SOURCE_DIR}/src/core)
+    target_link_libraries(testing_mx_quant ${LD_LIB_CUDA_TARGETS})
+    # Block-scaled GEMMs against the FP32 GEMM on operands rounded by value (compute capability 10.0)
+    add_executable(testing_mx_native testing_mx_native.cu
+        ${PROJECT_SOURCE_DIR}/src/core/hicma_parsec_mx.cu
+        ${PROJECT_SOURCE_DIR}/src/core/hicma_parsec_mx_gemm.cu)
+    target_include_directories(testing_mx_native PRIVATE ${PROJECT_SOURCE_DIR}/src/core)
+    target_link_libraries(testing_mx_native ${LD_LIB_CUDA_TARGETS})
+
     foreach(t testing_dgemv_gpu:testing_dgemv.cu testing_dgemm_gpu:testing_dgemm.cu
               testing_gemm_gpu:testing_gemm_gpu.cu testing_gpu_bandwidth:testing_gpu_bandwidth.cpp)
         string(REPLACE ":" ";" t ${t})
@@ -115,6 +130,10 @@ function(hicma_add_test name nproc)
 endfunction()
 
 set(P $<TARGET_FILE:testing_potrf_tlr>)
+set(PIR)
+if(TARGET testing_potrf_ir)
+    set(PIR $<TARGET_FILE:testing_potrf_ir>)
+endif()
 set(T $<TARGET_FILE:testing_trmm_mp>)
 set(COMMON --kind_of_problem 2 --N 2700 --NB 270 --fixedacc 1e-8 --maxrank 130 --check 1)
 
@@ -147,6 +166,41 @@ hicma_add_test(tensor_gemm_invalid     1 ${P} ${COMMON} --tensor_gemm 0x18)
 if(TEST tensor_gemm_invalid)
     set_tests_properties(tensor_gemm_invalid PROPERTIES PASS_REGULAR_EXPRESSION "give exactly one FP16 GEMM variant")
 endif()
+# Iterative refinement (testing_potrf_ir exits 1 unless the backward error
+# meets the LAPACK dsposv test): FP32 factor (kind 10, FP64 diagonal) with
+# classic IR and GMRES-IR, an adaptive factor, and the refused setups
+if(PIR)
+    set(IRC --kind_of_problem 2 --N 2048 --NB 256 --noise 0.1)
+    hicma_add_test(ir_fp32                1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 1)
+    hicma_add_test(ir_fp32_gmres          1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 2)
+    hicma_add_test(ir_adaptive            1 ${PIR} ${IRC} --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 1)
+    hicma_add_test(ir_fp32_np2            2 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 2)
+    # two runs and a shifted factorization: the restore of A between runs
+    hicma_add_test(ir_fp32_nruns_shift    1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 1 --nruns 2 --ir_shift 1)
+    # PCG-IR; the three solvers on each right-hand side of one factorization
+    hicma_add_test(ir_fp32_pcg            1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 3)
+    hicma_add_test(ir_adaptive_solvers    1 ${PIR} ${IRC} --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 1,2,3 --ir_trials 2
+                   --ir_probe 4 --ir_dump ${CMAKE_CURRENT_BINARY_DIR}/ir_adaptive_solvers)
+    # Measurements of the factor as a preconditioner. With an FP64 factor
+    # L^-1 A L^-T is the identity: every Ritz value within 1e-8 of 1 (dev1);
+    # and Lanczos gives lambda_max and, through the factor, lambda_min of A
+    hicma_add_test(ir_fp64_lanczos        1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 8 --ir 1 --ir_scale 0 --ir_lanczos 20)
+    hicma_add_test(ir_fp64_kappa2         1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 8 --ir 1 --ir_scale 0 --ir_kappa2 30)
+    if(TEST ir_fp64_lanczos)
+        set_tests_properties(ir_fp64_lanczos PROPERTIES PASS_REGULAR_EXPRESSION
+            "IR_spectrum run= 0 k= [0-9]+ ritz_min= [^ ]+ ritz_max= [^ ]+ dev1= (0\\.000e\\+00|[0-9.]+e-(0[89]|[1-9][0-9]))")
+        set_tests_properties(ir_fp64_kappa2 PROPERTIES PASS_REGULAR_EXPRESSION
+            "IR_kappa2 run= 0 lam_max_A= [0-9.]+e[+-][0-9]+ lam_min_A= [0-9.]+e[+-][0-9]+ kappa2_A= [0-9.]+e\\+0[0-9] ")
+    endif()
+    # no factorization: conjugate gradients on D^-1 A D^-1 (kappa about 1e3 here)
+    hicma_add_test(ir_nofactor_cg         1 ${PIR} ${IRC} --kind_of_cholesky 10 --band_dense_dp 8 --ir 3 --ir_nofactor 1 --ir_maxit 50 --gmres_maxit 200)
+    hicma_add_test(ir_refused_check       1 ${PIR} ${IRC} --check 1)
+    hicma_add_test(ir_refused_admem       1 ${PIR} ${IRC} --adaptive_decision 1 --adaptive_memory 1)
+    if(TEST ir_refused_check)
+        set_tests_properties(ir_refused_check PROPERTIES PASS_REGULAR_EXPRESSION "iterative refinement needs no --check")
+        set_tests_properties(ir_refused_admem PROPERTIES PASS_REGULAR_EXPRESSION "iterative refinement needs the dense layout")
+    endif()
+endif()
 # two ranks
 hicma_add_test(potrf_dense_fp64_np2    2 ${P} ${COMMON})
 hicma_add_test(potrf_tlr_dp_band2_np2  2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2)
@@ -178,8 +232,80 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     hicma_add_test(gpu_dense_band2       1 ${P} ${G} --band_dense 2 --maxrank 512)
     hicma_add_test(gpu_fp8_static        1 ${P} ${G} --kind_of_cholesky 8 --adaptive_decision 1 ${HP_VARIANT})
     hicma_add_test(gpu_fp8_sp            1 ${P} ${G} --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 ${HP_VARIANT})
+    # FP32 diagonal tiles at NB = 512, where cusolverDnSpotrf needs a larger
+    # workspace than cusolverDnDpotrf on a V100 (every POTRF failed with info = 1)
+    hicma_add_test(gpu_fp8_sp_nb512      1 ${P} --kind_of_problem 2 --N 4096 --NB 512 --gpus 1 --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 ${HP_VARIANT})
     hicma_add_test(gpu_runtime_decision  1 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
     hicma_add_test(gpu_runtime_admem     1 ${P} ${G} --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7)
+    # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
+    # is one GPU where there is only one) and on another rank: the GEMMs take
+    # the norm records from the host copy. HICMA_NORM_META=verify reads the
+    # device copy as well, and the case fails on any record that differs. The
+    # two ranks share the first GPU, so each may use 40 % of its memory.
+    hicma_add_test(gpu_runtime_2gpu      1 ${P} --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1
+                   --adaptive_decision_runtime 1 --check_tol 1e-7)
+    hicma_add_test(gpu_runtime_np2       2 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
+    foreach(t gpu_runtime_2gpu gpu_runtime_np2)
+        if(TEST ${t})
+            set_tests_properties(${t} PROPERTIES
+                ENVIRONMENT "HICMA_NORM_META=verify;PARSEC_MCA_device_cuda_memory_use=40;PARSEC_MCA_device_hip_memory_use=40"
+                FAIL_REGULAR_EXPRESSION "mismatches= [1-9]")
+        endif()
+    endforeach()
+    # The same two ranks with receives in GPU memory (mpi_gpu_aware=3) and the
+    # norm records kept out of PaRSEC's activation messages
+    # (runtime_comm_short_limit=0), so that they land in GPU memory only: the
+    # stage-in sizing of a remote operand (hicma_trim_remote_operand) read
+    # such a record on the host and crashed. Needs a GPU-aware MPI; skipped
+    # when the library says it does not read GPU memory.
+    if(PARSEC_MPI_IS_GPU_AWARE)
+        hicma_add_test(gpu_runtime_np2_gpurecv 2 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
+        if(TEST gpu_runtime_np2_gpurecv)
+            set_tests_properties(gpu_runtime_np2_gpurecv PROPERTIES
+                ENVIRONMENT "HICMA_NORM_META=verify;PARSEC_MCA_device_cuda_memory_use=40;PARSEC_MCA_device_hip_memory_use=40;PARSEC_MCA_mpi_gpu_aware=3;PARSEC_MCA_runtime_comm_short_limit=0"
+                FAIL_REGULAR_EXPRESSION "mismatches= [1-9]"
+                SKIP_REGULAR_EXPRESSION "does not read GPU memory: using 0")
+        endif()
+    endif()
+    # kind 10 with static decisions (the FP16 and adaptive factors of the
+    # iterative refinement): bit for bit the results of kind 5 (residuals
+    # 7.4e-6 and 2.2e-7), and the run-time decision started from the norm map
+    hicma_add_test(gpu_k10_static_fp16   1 ${P} ${G} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --fp8 0 --check_tol 1e-4 ${HP_VARIANT})
+    hicma_add_test(gpu_k10_static_adaptive 1 ${P} ${G} --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --fp8 0 --check_tol 1e-5 ${HP_VARIANT})
+    hicma_add_test(gpu_runtime_adaptive1 1 ${P} ${G} --adaptive_decision_runtime 1 --adaptive_decision 1 --check_tol 1e-7)
+    if(PIR)
+        # kappa about 1e3, so that the BF16 GEMMs of HIP (HP_VARIANT) converge as well
+        set(IRG --kind_of_problem 2 --N 4096 --NB 512 --noise 1 --gpus 1 --fp8 0)
+        hicma_add_test(gpu_ir_fp16           1 ${PIR} ${IRG} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --ir 1 ${HP_VARIANT})
+        hicma_add_test(gpu_ir_fp16_magma     1 ${PIR} ${IRG} --kind_of_cholesky 9 --band_dense_sp 1 --ir 1 ${HP_VARIANT})
+        hicma_add_test(gpu_ir_adaptive       1 ${PIR} ${IRG} --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 1 ${HP_VARIANT})
+        hicma_add_test(gpu_ir_runtime        1 ${PIR} ${IRG} --adaptive_decision_runtime 1 --adaptive_decision 1 --fixedacc 1e-4 --ir 1)
+        hicma_add_test(gpu_ir_fp16_gmres     1 ${PIR} ${IRG} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --ir 2 ${HP_VARIANT})
+        hicma_add_test(gpu_ir_fp16_unscaled  1 ${PIR} ${IRG} --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --ir 1 --ir_scale 0 ${HP_VARIANT})
+        hicma_add_test(gpu_ir_fp64           1 ${PIR} ${IRG} --kind_of_cholesky 5 --band_dense_dp 8 --ir 1 --ir_scale 0 --ir_trials 2)
+        # two runs: the FP16 factor is converted and its GPU copies dropped, then A is restored
+        hicma_add_test(gpu_ir_adaptive_nruns 1 ${PIR} ${IRG} --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 2 --nruns 2 ${HP_VARIANT})
+        hicma_add_test(gpu_ir_runtime_nruns  1 ${PIR} ${IRG} --adaptive_decision_runtime 1 --fixedacc 1e-4 --ir 1 --nruns 2)
+        # the three solvers, the spectrum of the preconditioned matrix and the per-tile record of the run-time GEMMs
+        hicma_add_test(gpu_ir_runtime_solvers 1 ${PIR} ${IRG} --adaptive_decision_runtime 1 --adaptive_decision 1 --fixedacc 1e-4 --ir 1,2,3
+                       --ir_lanczos 20 --ir_dump ${CMAKE_CURRENT_BINARY_DIR}/gpu_ir_runtime_solvers)
+        hicma_add_test(gpu_ir_fp64_lanczos   1 ${PIR} ${IRG} --kind_of_cholesky 5 --band_dense_dp 8 --ir 1 --ir_scale 0 --ir_lanczos 20 --ir_kappa2 30)
+        if(TEST gpu_ir_fp64_lanczos)
+            set_tests_properties(gpu_ir_fp64_lanczos PROPERTIES PASS_REGULAR_EXPRESSION
+                "IR_spectrum run= 0 k= [0-9]+ ritz_min= [^ ]+ ritz_max= [^ ]+ dev1= (0\\.000e\\+00|[0-9.]+e-(0[89]|[1-9][0-9]))")
+        endif()
+        # --ir_gpu_direct 1 refuses kind 9 (it reads the diagonal tiles of F in
+        # FP32), and reports a factorization that breaks down (an FP16 factor,
+        # no shift, of the matrix with the nugget 1e-6) as status=breakdown
+        hicma_add_test(gpu_ir_direct_refused_kind9 1 ${PIR} ${IRG} --kind_of_cholesky 9 --band_dense_sp 1 --ir 1 --ir_gpu_direct 1)
+        hicma_add_test(gpu_ir_direct_breakdown 1 ${PIR} --kind_of_problem 2 --N 4096 --NB 512 --noise 1e-6 --gpus 1 --fp8 0
+                       --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --ir 1 --ir_scale 0 --ir_gpu_direct 1 ${HP_VARIANT})
+        if(TEST gpu_ir_direct_breakdown)
+            set_tests_properties(gpu_ir_direct_refused_kind9 PROPERTIES PASS_REGULAR_EXPRESSION
+                "iterative refinement needs one process with GPUs, --kind_of_cholesky 5 or 10")
+            set_tests_properties(gpu_ir_direct_breakdown PROPERTIES PASS_REGULAR_EXPRESSION "status= breakdown")
+        endif()
+    endif()
     hicma_add_test(gpu_trmm_adaptive     1 ${T} --N 2000 --K 1500 --NB 256 --gpus 1 --check 1 --adaptive_decision 1 --fixedacc 1e-4)
     if(HICMA_PARSEC_HAVE_CUDA)
         # kinds 1 and 2 have CUDA bodies only
@@ -194,6 +320,11 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
         hicma_add_test(gpu_band_hp_fp16acc   1 ${P} ${G} --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --gemm_hp fp16_c16_acc16 --check_tol 1e-4)
         # Stochastic rounding in the GPU Cholesky (kind 5; kinds 8 to 10 refuse it)
         hicma_add_test(gpu_dense_adaptive_sr 1 ${P} ${G} --adaptive_decision 1 --enable_stochastic_rounding 1)
+        # Block-scaled formats of --mx_format: the encoders against the host on
+        # any CUDA GPU; the GEMMs, also on operands kept encoded as in the GPU
+        # operand cache, on compute capability 10.0 (skipped elsewhere)
+        hicma_add_test(gpu_mx_quant          1 $<TARGET_FILE:testing_mx_quant>)
+        hicma_add_test(gpu_mx_native         1 $<TARGET_FILE:testing_mx_native>)
         # kind 1 version of gpu_tlr_hp_band (static FP16 band with low-rank tiles)
         hicma_add_test(gpu_tlr_mp_hp_band    1 ${P} --kind_of_problem 2 --N 8192 --NB 512 --gpus 1 --check 1 --kind_of_cholesky 1
                        --band_dense 4 --band_dense_dp 1 --band_dense_sp 2 --fixedacc 1e-4 --maxrank 256 --check_tol 3e-4)

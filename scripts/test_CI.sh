@@ -58,6 +58,8 @@ fi
 # kinds 1-4 have CUDA bodies only: a HIP build refuses them with --gpus > 0
 HIP_BUILD=0
 grep -q '^HICMA_PARSEC_HAVE_HIP:BOOL=ON' CMakeCache.txt 2> /dev/null && HIP_BUILD=1
+MPI_GPU_AWARE_BUILD=0
+grep -q '^PARSEC_MPI_IS_GPU_AWARE:BOOL=ON' CMakeCache.txt 2> /dev/null && MPI_GPU_AWARE_BUILD=1
 MESH=${HICMA_MESH_FILE:-$(dirname "$0")/../stars-h/SARS-CoV-2-meshes/singleviursdata/SortVirus10370.txt}
 failed=0
 passed=0
@@ -75,6 +77,28 @@ run() {
         print_success "$name"; passed=$((passed+1))
     else
         print_error "$name (exit code $?)"; failed=$((failed+1))
+    fi
+}
+
+# A kind 10 case with HICMA_NORM_META=verify: the GEMMs read every norm record
+# from the device as well as from the host copy, and the case fails on any that
+# differs. Several ranks share the first GPU, so each may use 40 % of its memory.
+run_norm_verify() {
+    local name=$1 ranks=$2 log rc; shift 2
+    if [ "$ranks" -gt 1 ]; then
+        if [ "$MPIRUN" = "skip" ]; then print_warning "$name (needs $ranks ranks)"; skipped=$((skipped+1)); return; fi
+        set -- $MPIRUN -n "$ranks" "$@"
+    fi
+    print_status "$name (HICMA_NORM_META=verify): $*"
+    log=$(HICMA_NORM_META=verify PARSEC_MCA_device_cuda_memory_use=40 PARSEC_MCA_device_hip_memory_use=40 "$@" 2>&1)
+    rc=$?
+    printf '%s\n' "$log"
+    if printf '%s\n' "$log" | grep -q "does not read GPU memory: using 0"; then
+        print_warning "$name (the MPI library does not read GPU memory)"; skipped=$((skipped+1))
+    elif [ "$rc" -eq 0 ] && ! printf '%s\n' "$log" | grep -q "mismatches= [1-9]"; then
+        print_success "$name"; passed=$((passed+1))
+    else
+        print_error "$name (exit code $rc, or norm records that differ)"; failed=$((failed+1))
     fi
 }
 
@@ -125,6 +149,21 @@ run matrix_sum              1 ./tests/testing_matrix_sum
 run matrix_sum_np2          2 ./tests/testing_matrix_sum
 run_refused tensor_gemm_invalid "give exactly one FP16 GEMM variant" $P $COMMON --tensor_gemm 0x18
 
+# Iterative refinement (exits 1 unless the backward error meets the LAPACK dsposv test)
+PIR=./tests/testing_potrf_ir
+IRC="--kind_of_problem 2 --N 2048 --NB 256 --noise 0.1"
+if [ -x $PIR ]; then
+    run ir_fp32                 1 $PIR $IRC --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 1
+    run ir_fp32_gmres           1 $PIR $IRC --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 2
+    run ir_adaptive             1 $PIR $IRC --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 1
+    run ir_fp32_np2             2 $PIR $IRC --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 2
+    run ir_fp32_nruns_shift     1 $PIR $IRC --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 8 --ir 1 --nruns 2 --ir_shift 1
+    run_refused ir_refused_check "iterative refinement needs no --check" $PIR $IRC --check 1
+    run_refused ir_refused_admem "iterative refinement needs the dense layout" $PIR $IRC --adaptive_decision 1 --adaptive_memory 1
+else
+    print_warning "$PIR not built (GENOMICS build)"; skipped=$((skipped+1))
+fi
+
 # 3-D RBF mesh (needs the SARS-CoV-2 mesh shipped with stars-h)
 if [ -f "$MESH" ]; then
     run potrf_mesh_sparse   1 $P --N 10370 --NB 1037 --fixedacc 1e-4 --maxrank 50 --adddiag 0.1 --kind_of_problem 6 --band_dense 1 --send_full_tile 0 --lookahead 1 --auto_band 0 --mesh_file "$MESH" --numobj 1 --rbf_kernel 0 --radius 4.63e-04 --order 2 --density -1 --sparse 1 --check 1
@@ -143,8 +182,34 @@ if [ "$GPUS" -gt 0 ]; then
     run gpu_dense_band2         1 $P $G --band_dense 2 --maxrank 512
     run gpu_fp8_static          1 $P $G --kind_of_cholesky 8 --adaptive_decision 1 $HPV
     run gpu_fp8_sp              1 $P $G --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 $HPV
+    # FP32 diagonal tiles at NB = 512: cusolverDnSpotrf's larger workspace on a V100
+    run gpu_fp8_sp_nb512        1 $P --kind_of_problem 2 --N 4096 --NB 512 --gpus $GPUS --check 1 --kind_of_cholesky 9 --adaptive_decision 1 --check_tol 1e-6 $HPV
     run gpu_runtime_decision    1 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
     run gpu_runtime_admem       1 $P $G --adaptive_decision_runtime 1 --adaptive_memory 1 --check_tol 1e-7
+    # kind 10, GEMM operands from another GPU of the rank and from another rank
+    run_norm_verify gpu_runtime_2gpu 1 $P --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1 --adaptive_decision_runtime 1 --check_tol 1e-7
+    run_norm_verify gpu_runtime_np2  2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
+    # the same with receives in GPU memory and the norm records in GPU memory
+    # only (the stage-in sizing of a remote operand crashed on them)
+    if [ "$MPI_GPU_AWARE_BUILD" -eq 1 ]; then
+    PARSEC_MCA_mpi_gpu_aware=3 PARSEC_MCA_runtime_comm_short_limit=0 \
+    run_norm_verify gpu_runtime_np2_gpurecv 2 $P $G --adaptive_decision_runtime 1 --check_tol 1e-7
+    fi
+    run gpu_k10_static_fp16     1 $P $G --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --fp8 0 --check_tol 1e-4 $HPV
+    run gpu_k10_static_adaptive 1 $P $G --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --fp8 0 --check_tol 1e-5 $HPV
+    run gpu_runtime_adaptive1   1 $P $G --adaptive_decision_runtime 1 --adaptive_decision 1 --check_tol 1e-7
+    if [ -x $PIR ]; then
+    IRG="--kind_of_problem 2 --N 4096 --NB 512 --noise 1 --gpus $GPUS --fp8 0"
+    run gpu_ir_fp16             1 $PIR $IRG --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --ir 1 $HPV
+    run gpu_ir_fp16_magma       1 $PIR $IRG --kind_of_cholesky 9 --band_dense_sp 1 --ir 1 $HPV
+    run gpu_ir_adaptive         1 $PIR $IRG --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 1 $HPV
+    run gpu_ir_runtime          1 $PIR $IRG --adaptive_decision_runtime 1 --adaptive_decision 1 --fixedacc 1e-4 --ir 1
+    run gpu_ir_fp16_gmres       1 $PIR $IRG --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --ir 2 $HPV
+    run gpu_ir_fp16_unscaled    1 $PIR $IRG --kind_of_cholesky 10 --band_dense_dp 1 --band_dense_sp 1 --ir 1 --ir_scale 0 $HPV
+    run gpu_ir_fp64             1 $PIR $IRG --kind_of_cholesky 5 --band_dense_dp 8 --ir 1 --ir_scale 0 --ir_trials 2
+    run gpu_ir_adaptive_nruns   1 $PIR $IRG --kind_of_cholesky 10 --adaptive_decision 1 --fixedacc 1e-4 --ir 2 --nruns 2 $HPV
+    run gpu_ir_runtime_nruns    1 $PIR $IRG --adaptive_decision_runtime 1 --fixedacc 1e-4 --ir 1 --nruns 2
+    fi
     if [ "$HIP_BUILD" -eq 0 ]; then
     run gpu_tlr_mp              1 $P $COMMON --gpus $GPUS --kind_of_cholesky 1 --band_dense 1000 --adaptive_decision 1 --check_tol 1e-7
     run gpu_tlr_dp_band2        1 $P $COMMON --gpus $GPUS --kind_of_cholesky 2 --band_dense 2
@@ -154,6 +219,9 @@ if [ "$GPUS" -gt 0 ]; then
     run gpu_band_hp_fp16acc     1 $P $G --kind_of_cholesky 3 --band_dense_dp 2 --band_dense_sp 4 --gemm_hp fp16_c16_acc16 --check_tol 1e-4
     run gpu_tlr_mp_hp_band      1 $P $L --kind_of_cholesky 1 --band_dense 4 --band_dense_dp 1 --band_dense_sp 2 --check_tol 3e-4
     run gpu_dense_adaptive_sr   1 $P $G --adaptive_decision 1 --enable_stochastic_rounding 1
+    # block-scaled formats of --mx_format (the GEMMs need compute capability 10.0)
+    run gpu_mx_quant            1 ./tests/testing_mx_quant
+    run gpu_mx_native           1 ./tests/testing_mx_native
     else
     print_warning "GPU cases of kinds 1-4 (CUDA bodies only, refused on HIP)"; skipped=$((skipped+1))
     fi
