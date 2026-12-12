@@ -516,6 +516,18 @@ factorization's predicted energy fits the budget:
    E8 = sum_i f8_i (E_i - f64_i E64 - f32_i E32 - f16_i E16) / sum_i f8_i^2
    ```
 
+   Fit E32 and E16 the same way where the uniform runs predict mixed runs
+   poorly (N = 61440 below): run kind 8 with `--adaptive_decision 1` at
+   three tolerances that span the mix of FP32 and FP16 GEMMs the plans will
+   use (1e-7, 1e-5 and 1e-3 there: 25 to 90 % FP16 GEMMs), and with
+   y_i = E_i - f64_i E64 (E64 from the uniform run) solve
+
+   ```
+   S11 = sum_i f32_i^2   S12 = sum_i f32_i f16_i   S22 = sum_i f16_i^2
+   T1 = sum_i f32_i y_i  T2 = sum_i f16_i y_i      D = S11 S22 - S12^2
+   E32 = (S22 T1 - S12 T2) / D                     E16 = (S11 T2 - S12 T1) / D
+   ```
+
    For kind 9, the kind 8 calibration served as well as kind 9 uniform runs
    on an H100.
 
@@ -558,10 +570,24 @@ factorization's predicted energy fits the budget:
     budgets 0.45 to 0.95, the median within every budget, and the plan's
     tolerance at least as tight as the tightest of 1e-10, 1e-9, ..., 1e-3
     whose measured energy fit.
-  - N = 61440, no FP8: measured 2.9 to 8.2 % below the prediction for
-    budgets 0.45 to 0.95, every run within budget, but the plan's tolerance
-    was up to about a decade looser than the grid's (6.6e-7 against 1e-7 at
-    0.85): the linear model over-predicts mixed runs there.
+  - N = 61440, no FP8: with the uniform-run calibration, measured 2.9 to
+    8.2 % below the prediction for budgets 0.45 to 0.95, every run within
+    budget, but the plan's tolerance was up to about a decade looser than
+    the grid's (6.6e-7 against 1e-7 at 0.85): the model with the uniform
+    runs over-predicts mixed runs there. In a later job, E32 and E16 fitted
+    to the runs at 1e-7, 1e-5 and 1e-3 (step 1) were 1522 and 420 J, 2.1 and
+    8.0 % below the uniform runs of the same job (whose FP16 run itself
+    moved 4 % within the job). The other five tolerances of the grid came
+    out -3.5 to +0.6 % from the fitted prediction (-7.4 to -1.3 % from the
+    uniform one). Plans from both calibrations, interleaved (2 processes of
+    5 runs each), came out -3.8 to +0.9 % from the prediction with the fit
+    and -8.0 to -2.3 % with the uniform runs, every median within the
+    budget (with the fit at least 4.1 % below it, no single run over), and
+    the fit's tolerances were 1.1 to 5.8 times tighter (4.0e-7 against
+    1.5e-6 at 0.85). The fitted values predicted the earlier job's planned
+    runs within -4.6 to 0.0 %. A fit to those planned runs, with at most
+    81 % FP16 GEMMs, under-predicted the run with 90 % by 6.9 %: fit over
+    the whole mix the plans will use.
   - FP8 (kinds 8 and 9, N = 40960): the matrix cannot be factorized with
     every off-diagonal tile in FP8 (not positive definite at diagonal tile
     2), so the uniform E8 run stops early and its energy (111 J) is not a
