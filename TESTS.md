@@ -517,10 +517,10 @@ factorization's predicted energy fits the budget:
    ```
 
    Fit E32 and E16 the same way where the uniform runs predict mixed runs
-   poorly (N = 61440 below): run kind 8 with `--adaptive_decision 1` at
-   three tolerances that span the mix of FP32 and FP16 GEMMs the plans will
-   use (1e-7, 1e-5 and 1e-3 there: 25 to 90 % FP16 GEMMs), and with
-   y_i = E_i - f64_i E64 (E64 from the uniform run) solve
+   poorly (N = 61440 and 71680 on the H100 below): run kind 8 with
+   `--adaptive_decision 1` at three tolerances that span the mix of FP32 and
+   FP16 GEMMs the plans will use (1e-7, 1e-5 and 1e-3 there: 25 to 90 %
+   FP16 GEMMs), and with y_i = E_i - f64_i E64 (E64 from the uniform run) solve
 
    ```
    S11 = sum_i f32_i^2   S12 = sum_i f32_i f16_i   S22 = sum_i f16_i^2
@@ -588,6 +588,16 @@ factorization's predicted energy fits the budget:
     runs within -4.6 to 0.0 %. A fit to those planned runs, with at most
     81 % FP16 GEMMs, under-predicted the run with 90 % by 6.9 %: fit over
     the whole mix the plans will use.
+  - The same procedure at other sizes, one job each: at N = 71680 the fit
+    was 2.4 and 7.4 % below the uniform E32 and E16, the plans came out
+    -1.2 to +0.7 % from the prediction with the fit and -6.3 to -1.7 % with
+    the uniform runs, and the fit's tolerances were 1.2 to 4.9 times
+    tighter. At N = 40960 (E32 1.2 % above, E16 6.0 % below) the fit did
+    not help: -8.2 to -0.3 % with it, -8.4 to +0.2 % without, both 8 %
+    below the prediction at budget 0.55, with tolerances within 1.25 times
+    of each other either way; these runs last about 0.5 s, and single runs
+    were up to 10.5 % from the median of their plan. Every median was
+    within its budget at every size.
   - FP8 (kinds 8 and 9, N = 40960): the matrix cannot be factorized with
     every off-diagonal tile in FP8 (not positive definite at diagonal tile
     2), so the uniform E8 run stops early and its energy (111 J) is not a
@@ -620,7 +630,12 @@ factorization's predicted energy fits the budget:
     0.45, 0.65 and 0.85, the median was +0.6 to +3.1 % of the prediction
     with the kind 8 calibration and -6.7 to +8.5 % with kind 9's own:
     within the run-to-run variation below, the two did equally well.
-- These runs last 0.4 to 3 s, and single runs were up to 13 % from the
+- One V100 SXM2 32 GB (leconte, GPU 0, node to itself), N = 49152, the
+  same procedure: the uniform runs already predicted the other five
+  tolerances within -1.8 to +1.4 % and the plans within -1.3 to +1.5 %,
+  every median within its budget. The fit moved E32 and E16 by -0.2 and
+  -1.8 % and the tolerances by at most 1.1 times: not needed there.
+- These runs last 0.4 to 6.5 s, and single runs were up to 13 % from the
   median of their plan: keep the margin. Other processes on the same GPU
   or CPU packages count in the measured energy and make both the
   calibration and the run unreliable. The calibration is only valid at
