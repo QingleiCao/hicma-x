@@ -131,6 +131,9 @@ parsec_context_t * hicma_parsec_init( int argc, char ** argv,
     /* Step 6: Create and configure PaRSEC execution context */
     parsec = hicma_parsec_setup_parsec(argc, argv, params);
 
+    /* Step 6b: Open the energy counters (after the GPUs are set up) */
+    hicma_parsec_energy_init(params);
+
     /* Step 7: Display initial parameter configuration for verification */
     hicma_parsec_params_print_initial(params);
 
@@ -493,6 +496,7 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     struct timeval tstart;
     gettimeofday(&tstart, NULL);
     params->start_time_potrf = tstart.tv_sec + tstart.tv_usec / 1.0e6;
+    hicma_parsec_energy_start( params );
 
     /* Seed skipped/zero-rank tiles; POTRF and TRSM overwrite executed tiles
      * with the precision of their final physical representation. */
@@ -575,10 +579,14 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
     struct timeval tend;
     gettimeofday(&tend, NULL);
     double cholesky_time = tend.tv_sec + tend.tv_usec / 1.0e6 - params->start_time_potrf;
+    double energy_joules[HICMA_ENERGY_NB];
+    hicma_parsec_energy_stop( params, energy_joules );
     
-    /* Update best execution time if this run was faster */
+    /* Update best execution time if this run was faster; the energy columns
+     * of the R-LO line come from the same run */
     if( params->time_hicma == 0.0 || params->time_hicma > cholesky_time ) { 
         params->time_hicma = cholesky_time; 
+        memcpy( params->energy_joules, energy_joules, sizeof(energy_joules) );
     }
     
     /* Display comprehensive performance metrics and statistics */
@@ -591,6 +599,45 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
                 params->HNB, params->P, params->Q, params->gpus, params->NB, params->N, params->kind_of_cholesky, params->sparse, params->left_looking,
                 params->nb_dense_dp, params->nb_dense_sp, params->nb_dense_hp, params->nb_dense_fp8, params->nb_low_rank_dp, params->nb_low_rank_sp,
                 params->adaptive_memory, params->gflops=(params->flops/1e12)/params->time_hicma));
+
+    /* Energy of this run (rank 0 has the sums over the nodes). The total needs
+     * the CPU packages and, in a GPU run, the GPUs; DRAM is added when there is
+     * a counter for it (many AMD CPUs have none). */
+    if( 0 == params->rank && (energy_joules[HICMA_ENERGY_GPU] >= 0.0 || energy_joules[HICMA_ENERGY_PKG] >= 0.0) ) {
+        double total = -1.0, power = -1.0;
+        if( energy_joules[HICMA_ENERGY_PKG] >= 0.0 && (energy_joules[HICMA_ENERGY_GPU] >= 0.0 || 0 == params->gpus) ) {
+            total = energy_joules[HICMA_ENERGY_PKG];
+            if( energy_joules[HICMA_ENERGY_GPU] > 0.0 ) total += energy_joules[HICMA_ENERGY_GPU];
+            if( energy_joules[HICMA_ENERGY_DRAM] > 0.0 ) total += energy_joules[HICMA_ENERGY_DRAM];
+            power = total / cholesky_time;
+        }
+        printf("[****] ENERGY(J) %12.1f : hicma_parsec_cholesky\tgpu= %.1f cpu_pkg= %.1f dram= %.1f "
+               "average_power= %.1f W (-1: not measured)\n",
+               total, energy_joules[HICMA_ENERGY_GPU], energy_joules[HICMA_ENERGY_PKG],
+               energy_joules[HICMA_ENERGY_DRAM], power);
+        if( params->energy_budget > 0.0 ) {
+            printf("[****] ENERGY_BUDGET(J) %12.1f : hicma_parsec_cholesky\tpredicted= %.1f measured= %.1f "
+                   "fixedacc= %.3e asked= %.3e (-1: not measured)\n",
+                   params->energy_budget, params->energy_predicted, total, params->fixedacc, params->fixedacc_asked);
+        }
+        fflush(stdout);
+    }
+
+    /* Kinds 8 and 9 with every tile dense: the share of the GEMMs in each
+     * precision in this run, the f_p of the --energy_budget model, so that
+     * completed runs with FP8 tiles can calibrate E8 (TESTS.md, "Energy budget") */
+    if( 0 == params->rank && params->energy_enabled && 0 == params->adaptive_decision_runtime
+        && (DENSE_MP_GPU_FP8 == params->kind_of_cholesky || DENSE_MP_GPU_FP8_SP == params->kind_of_cholesky)
+        && params->band_size_dense >= params->NT ) {
+        double g[HICMA_DECISION_NB_DENSE], all = 0.0;
+        hicma_parsec_decision_count_gemms(params, params->decisions, g);
+        for( int p = 0; p < HICMA_DECISION_NB_DENSE; p++ ) all += g[p];
+        if( all > 0.0 ) {
+            printf("Energy model: GEMMs FP64 %.1f %% FP32 %.1f %% FP16 %.1f %% FP8 %.1f %% (this run's decisions)\n",
+                   100.0 * g[0] / all, 100.0 * g[1] / all, 100.0 * g[2] / all, 100.0 * g[3] / all);
+            fflush(stdout);
+        }
+    }
 
 #if PRINT_PROCESS_EXE_TIME
     /* Calculate per-process execution time statistics */
@@ -853,6 +900,7 @@ void hicma_parsec_fini( parsec_context_t* parsec,
 
     /* Display final computation statistics and results */
     hicma_parsec_params_print_final( argc, argv, params, analysis );
+    hicma_parsec_energy_fini( params );
 
     /* Deallocate all memory resources used by HiCMA */
     hicma_parsec_free_memory( parsec, data, params, params_kernel, analysis );

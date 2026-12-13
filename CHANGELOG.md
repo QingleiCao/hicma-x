@@ -27,6 +27,54 @@
 - New CTest cases `potrf_runtime_budget`, `potrf_runtime_ledger`,
   `runtime_budget_invalid`, `gpu_runtime_budget` and `gpu_runtime_ledger`.
 
+### Energy of the factorization
+
+- Every Cholesky prints the energy it used: GPUs (NVML, opened at run time)
+  and CPU packages and DRAM (RAPL through the perf `power` PMU), read at its
+  start and end by one process per node and summed over the nodes, in a
+  `[****] ENERGY(J)` line next to its time.
+- The `R-LO` line has three more columns before the `--gemm_sp` name: the
+  GPU, CPU package and DRAM energy in joules, -1 when not measured.
+- The CPU package and DRAM values are given only when every node read them;
+  the total needs the CPU packages and, in a GPU run, the GPUs.
+- `--energy 0` turns the reading off (no counter opened, no communication
+  added); `HICMA_ENERGY=0` in the environment sets the same default, and
+  `--energy 1` overrides it. See TESTS.md, "Energy of the factorization".
+- New CTest and `test_CI.sh` cases `energy_rlo_np2`, `energy_off_np2` (`--energy 0`)
+  and `energy_env_off_np2` (`HICMA_ENERGY=0`)
+  check the layout of the energy columns.
+
+### Energy budget (`--energy_budget`)
+
+- Kinds 8 and 9 with the static decisions (`--adaptive_decision 1`):
+  `--energy_budget <J>` chooses the tightest tolerance, no tighter than
+  `--fixedacc`, whose predicted energy fits the budget less `--energy_margin`
+  (default 5 %). The prediction is the share of the GEMMs in each precision,
+  known from the decisions before the factorization, times the energy of the
+  uniform-precision factorizations given by `--energy_calibration
+  E64,E32,E16[,E8]` (kind 8 runs measured once per node type and size).
+- The plan is made on every rank from the tile norms, without
+  communication. It prints an `Energy plan:` line, and after each
+  factorization an `ENERGY_BUDGET(J)` line with the budget, the predicted
+  and the measured energy. `R-LO` and `--check` use the chosen tolerance.
+- A lower precision is not always cheaper, so the tolerance is found by a
+  scan in steps of 5 %, refined in the step that fits; when none fits, the
+  plan runs at the tightest tolerance predicted within `--energy_margin` of
+  the lowest prediction (the loosest can lose the factorization, as every
+  GEMM in FP8 did on an H100).
+- Refused outside kinds 8 and 9 with static decisions, with `--energy 0`,
+  `--fixedacc 0`, low-rank tiles (`--band_dense` below NT), or without the
+  calibration (E8 too where FP8 runs). See TESTS.md, "Energy budget".
+- Kinds 8 and 9 print an `Energy model:` line after each factorization, the
+  share of the GEMMs in each precision. Where the all-FP8 calibration run
+  fails (its energy is too low), completed runs with FP8 GEMMs give E8 by
+  least squares from these shares.
+- New CTest and `test_CI.sh` cases `energy_budget_invalid`,
+  `energy_budget_fixedacc0`, `energy_budget_bad_cal`, `gpu_energy_budget`
+  (which requires the plan's line and a passed check), `gpu_energy_budget_low`
+  (a budget no tolerance fits: not every GEMM in FP8, and a passed check) and
+  `gpu_energy_gemms` (the `Energy model:` line).
+
 ### Run-time precision decisions (kind 10): norm records from the host copy
 
 - The GPU GEMMs of kind 10 take the `{norm, precision}` records of their

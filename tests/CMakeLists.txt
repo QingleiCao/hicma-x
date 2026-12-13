@@ -171,11 +171,39 @@ if(TEST tensor_gemm_invalid)
 endif()
 # --runtime_budget without the run-time decisions is refused at start-up
 hicma_add_test(runtime_budget_invalid  1 ${P} ${COMMON} --runtime_budget 1)
+# --energy_budget plans the static decisions of kinds 8 and 9 only
+hicma_add_test(energy_budget_invalid   1 ${P} ${COMMON} --energy_budget 100 --energy_calibration 100,50,25)
+if(TEST energy_budget_invalid)
+    set_tests_properties(energy_budget_invalid PROPERTIES PASS_REGULAR_EXPRESSION "needs --kind_of_cholesky 8 or 9")
+endif()
+hicma_add_test(energy_budget_fixedacc0 1 ${P} ${COMMON} --kind_of_cholesky 8 --adaptive_decision 1 --fixedacc 0 --energy_budget 100 --energy_calibration 100,50,25)
+if(TEST energy_budget_fixedacc0)
+    set_tests_properties(energy_budget_fixedacc0 PROPERTIES PASS_REGULAR_EXPRESSION "needs --fixedacc > 0")
+endif()
+hicma_add_test(energy_budget_bad_cal   1 ${P} ${COMMON} --kind_of_cholesky 8 --adaptive_decision 1 --energy_budget 100 --energy_calibration 100,nan,25)
+if(TEST energy_budget_bad_cal)
+    set_tests_properties(energy_budget_bad_cal PROPERTIES PASS_REGULAR_EXPRESSION "must be three or four positive energies")
+endif()
 if(TEST runtime_budget_invalid)
     set_tests_properties(runtime_budget_invalid PROPERTIES PASS_REGULAR_EXPRESSION "needs the run-time decisions")
 endif()
 # two ranks
 hicma_add_test(potrf_dense_fp64_np2    2 ${P} ${COMMON})
+# The energy columns of the R-LO line (hicma_parsec_energy.c): three numbers
+# before the --gemm_sp and --mx_format names, -1 each with --energy 0 or
+# HICMA_ENERGY=0. The readings depend on the machine, so only the layout is
+# checked.
+hicma_add_test(energy_rlo_np2          2 ${P} ${COMMON})
+hicma_add_test(energy_off_np2          2 ${P} ${COMMON} --energy 0)
+hicma_add_test(energy_env_off_np2      2 ${P} ${COMMON})
+if(TEST energy_rlo_np2)
+    set_tests_properties(energy_rlo_np2 PROPERTIES
+        PASS_REGULAR_EXPRESSION "R-LO .* -?[0-9]+\\.[0-9] -?[0-9]+\\.[0-9] -?[0-9]+\\.[0-9] [^ ]+ [^ ]+ GITHASH:")
+    set_tests_properties(energy_off_np2 PROPERTIES
+        PASS_REGULAR_EXPRESSION "R-LO .* -1\\.0 -1\\.0 -1\\.0 [^ ]+ [^ ]+ GITHASH:")
+    set_tests_properties(energy_env_off_np2 PROPERTIES ENVIRONMENT "HICMA_ENERGY=0"
+        PASS_REGULAR_EXPRESSION "R-LO .* -1\\.0 -1\\.0 -1\\.0 [^ ]+ [^ ]+ GITHASH:")
+endif()
 hicma_add_test(potrf_tlr_dp_band2_np2  2 ${P} ${COMMON} --kind_of_cholesky 2 --band_dense 2)
 hicma_add_test(potrf_runtime_np2       2 ${P} ${COMMON} --adaptive_decision_runtime 1 --check_tol 1e-7)
 hicma_add_test(potrf_sparse_np2        2 ${P} ${COMMON} --sparse 1)
@@ -214,6 +242,28 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     hicma_add_test(gpu_runtime_budget    1 ${P} ${G} --adaptive_decision_runtime 1 --runtime_budget 1 --check_tol 1e-7)
     # each an equal share of what the earlier GEMMs into the tile left
     hicma_add_test(gpu_runtime_ledger    1 ${P} ${G} --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 1e-7)
+    # --energy_budget with a made-up calibration: the plan loosens --fixedacc
+    # until the predicted energy fits, and --check holds the result to it
+    hicma_add_test(gpu_energy_budget     1 ${P} ${G} --kind_of_cholesky 8 --adaptive_decision 1 --fixedacc 1e-10 --energy_budget 80 --energy_calibration 100,50,25,15 --check_tol 1e-5)
+    if(TEST gpu_energy_budget)
+        # the plan ran from the tolerance given, and the check passed
+        set_tests_properties(gpu_energy_budget PROPERTIES PASS_REGULAR_EXPRESSION "Energy plan: [^\n]*\\(asked 1\\.000e-10\\).*Check passed")
+    endif()
+    # a budget no tolerance fits, with E8 within the margin of E16: the plan
+    # takes the tightest tolerance predicted within the margin of the lowest
+    # prediction, not the one with every GEMM in FP8
+    hicma_add_test(gpu_energy_budget_low 1 ${P} ${G} --kind_of_cholesky 8 --adaptive_decision 1 --fixedacc 1e-10 --energy_budget 10 --energy_calibration 100,50,25,24 --check_tol 1e-2 ${HP_VARIANT})
+    if(TEST gpu_energy_budget_low)
+        set_tests_properties(gpu_energy_budget_low PROPERTIES PASS_REGULAR_EXPRESSION
+            "Energy plan: [^\n]*within the margin[^\n]*FP8 [0-9]?[0-9]\\.[0-9] %.*Check passed")
+    endif()
+    # every kind 8 and 9 run prints its share of the GEMMs in each precision,
+    # from which completed runs calibrate E8 (TESTS.md, "Energy budget")
+    hicma_add_test(gpu_energy_gemms      1 ${P} ${G} --kind_of_cholesky 8 --adaptive_decision 1 ${HP_VARIANT})
+    if(TEST gpu_energy_gemms)
+        set_tests_properties(gpu_energy_gemms PROPERTIES PASS_REGULAR_EXPRESSION
+            "Energy model: GEMMs FP64 [0-9.]+ % FP32 [0-9.]+ % FP16 [0-9.]+ % FP8 [0-9.]+ % .*Check passed")
+    endif()
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take
     # the norm records from the host copy. HICMA_NORM_META=verify reads the

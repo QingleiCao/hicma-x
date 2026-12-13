@@ -53,10 +53,9 @@ static inline int hicma_is_dense_decision(uint16_t d)
  * strongest update, an update being as precise as the less precise of its
  * two sources (dense values DENSE_DP < DENSE_SP < DENSE_HP < DENSE_FP8).
  * Tiles whose updates all have a lowest-precision source are unchanged. */
-static int hicma_parsec_decision_fill_in(hicma_parsec_params_t *params)
+static int hicma_parsec_decision_fill_in(const hicma_parsec_params_t *params, uint16_t *d)
 {
     const int NT = params->NT;
-    uint16_t *d = params->decisions;
     int raised = 0;
     for( int n = 1; n < NT; n++ ) {
         for( int m = n+1; m < NT; m++ ) {
@@ -74,9 +73,88 @@ static int hicma_parsec_decision_fill_in(hicma_parsec_params_t *params)
     return raised;
 }
 
+/* Precision of a dense off-diagonal tile at tolerance tol: the rule of
+ * decision_make_comp.jdf (and of hicma_parsec_get_precision_tile) */
+static uint16_t hicma_parsec_decision_dense_rule(const hicma_parsec_params_t *params,
+        double norm_tile, double tol)
+{
+    double r = norm_tile * (double)params->NT / params->norm_global;
+    int hp  = r < tol / HICMA_EPS_HP(params);
+    int sp  = r < tol / EPS_SP;
+    int fp8 = r < tol / params->lp_eps;
+    if( params->gpus < 1 ) fp8 = 0;
+    if( params->gpus < 1 && !HAVE_HP_CPU ) hp = 0;
+    uint16_t d;
+#if HAVE_FP8
+    if( fp8 && params->fp8_enabled ) d = DENSE_FP8;
+    else
+#endif
+#if HAVE_HP
+    if( hp ) d = DENSE_HP;
+    else
+#endif
+    if( sp ) d = DENSE_SP;
+    else {
+#if GENOMICS
+        d = DENSE_SP;
+#else
+        d = DENSE_DP;
+#endif
+    }
+    (void)hp; (void)fp8;
+    if( DENSE_DP == d && (DENSE_SP_HP_BAND == params->kind_of_cholesky
+                          || DENSE_MP_GPU_FP8_SP == params->kind_of_cholesky) ) {
+        d = DENSE_SP;
+    }
+    return d;
+}
+
+void hicma_parsec_decision_static_gemms(const hicma_parsec_params_t *params, double tol,
+        uint16_t *work, double gemms[HICMA_DECISION_NB_DENSE])
+{
+    const int NT = params->NT;
+    memcpy(work, params->decisions, (size_t)NT * NT * sizeof(uint16_t));
+    for( int n = 0; n < NT; n++ ) {
+        for( int m = n+1; m < NT; m++ ) {
+            if( hicma_is_dense_decision(work[n*NT+m]) ) {
+                work[n*NT+m] = hicma_parsec_decision_dense_rule(params, params->norm_tile[n*NT+m], tol);
+            }
+        }
+    }
+    if( dplasmaLower == params->uplo && params->decision_fill ) {
+        hicma_parsec_decision_fill_in(params, work);
+    }
+    hicma_parsec_decision_count_gemms(params, work, gemms);
+}
+
+void hicma_parsec_decision_count_gemms(const hicma_parsec_params_t *params, const uint16_t *decisions,
+        double gemms[HICMA_DECISION_NB_DENSE])
+{
+    const int NT = params->NT;
+    for( int p = 0; p < HICMA_DECISION_NB_DENSE; p++ ) gemms[p] = 0.0;
+    /* Kinds 8/9: GEMM (m, n, k), k < n, runs in the precision of C(m, n) */
+    for( int n = 1; n < NT; n++ ) {
+        for( int m = n+1; m < NT; m++ ) {
+            switch( decisions[n*NT+m] ) {
+                case DENSE_DP:  gemms[0] += n; break;
+                case DENSE_SP:  gemms[1] += n; break;
+                case DENSE_HP:  gemms[2] += n; break;
+                case DENSE_FP8: gemms[3] += n; break;
+                default: break;
+            }
+        }
+    }
+}
+
 void  hicma_parsec_decisions_update( parsec_context_t *parsec,
         hicma_parsec_data_t *data,
         hicma_parsec_params_t *params ) {
+
+    /* --energy_budget: choose the tolerance of the static decisions from
+     * their predicted energy (same on every rank: norm_tile is reduced) */
+    if( params->adaptive_decision && params->energy_budget > 0.0 ) {
+        hicma_parsec_energy_plan( params );
+    }
 
     /* Adaptive decision */
     if( params->adaptive_decision ) {
@@ -84,7 +162,7 @@ void  hicma_parsec_decisions_update( parsec_context_t *parsec,
         params->time_decision_kernel = sync_time_elapsed;
         /* Static kinds only: kind 10 decides each GEMM from ||A||*||B|| */
         if( !params->adaptive_decision_runtime && dplasmaLower == params->uplo && params->decision_fill ) {
-            int raised = hicma_parsec_decision_fill_in( params );
+            int raised = hicma_parsec_decision_fill_in( params, params->decisions );
             if( 0 == params->rank && params->verbose > 0 )
                 printf("Decision fill-in: %d tiles raised to the precision of their updates\n", raised);
         }
