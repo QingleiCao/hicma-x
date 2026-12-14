@@ -9,8 +9,8 @@ It has no code and is not meant to be merged.
   versions, the test runs, and how to reproduce every number. Evaluated commit `d036d71` (the PR head:
   `71735c2`, at which every timing and accuracy result was measured, the fixes of two defects of
   `--ir_gpu_direct 1`, and the fix of the build without CUDA or HIP); baseline `e1f791f` (`ecrc/main`) and the FP64 tile Cholesky of the same build.
-  Current: revision 5 of 2026-12-14 (the build without CUDA or HIP, which failed to link, fixed in
-  `d036d71` and tested); revisions 1 to 4 are in this branch's history.
+  Current: revision 6 of 2026-12-14 (the PR's base is now `main`, and the GitHub CI passed on
+  `d036d71`; text only); revisions 1 to 5 are in this branch's history.
 - `fig/`: figures of the report as PNG, for the PR description.
 
 The report's sources, its figure script and the processed data it reads are kept with the sources of the
