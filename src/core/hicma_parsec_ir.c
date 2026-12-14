@@ -235,6 +235,9 @@ typedef struct {
     double *y;              /* nthreads x N partial products */
 } ir_av_args_t;
 
+/* Without CUDA or HIP, hicma_parsec_ir_gpu.cu is not built and --ir_gpu_direct 1
+ * is refused at start-up, so the calls into it below are compiled out */
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
 static void ir_gpu_or_die(int rc, const char *what)
 {
     if( 0 != rc ) {
@@ -242,6 +245,7 @@ static void ir_gpu_or_die(int rc, const char *what)
         exit(1);
     }
 }
+#endif
 
 /* y += A(m,n) x_n and, below the diagonal, y_n += A(m,n)^T x_m, reading the
  * tile once; the diagonal tile is symmetric with its lower triangle stored */
@@ -281,7 +285,9 @@ static void ir_av(hicma_parsec_ir_t *ir, const double *in, double *out)
 {
     const int N = ir->N;
     ir->n_av++;
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if( ir->gpu_direct ) { ir_gpu_or_die(hicma_ir_gpu_av(ir->gpu, in, out), "A*v"); return; }
+#endif
     if( ir->av_gpu ) { ir_av_gpu(ir, in, out); return; }
     ir_av_args_t args = { .ir = ir, .x = in, .y = ir->avbuf };
     memset(ir->avbuf, 0, (size_t)ir->nthreads * N * sizeof(double));
@@ -328,7 +334,9 @@ static void ir_av_gpu(hicma_parsec_ir_t *ir, const double *in, double *out)
 /* (L L^T)^-1 v with the FP64 factor in dcAd */
 static void ir_llt_solve(hicma_parsec_ir_t *ir, const double *in, double *out)
 {
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if( ir->gpu_direct ) { ir_gpu_or_die(hicma_ir_gpu_llt_solve(ir->gpu, in, out), "(L L^T)^-1 v"); return; }
+#endif
     ir_to_gpu_vec(ir, in);
     dplasma_dpotrs(ir->parsec, dplasmaLower, (parsec_tiled_matrix_t *)&ir->data->dcAd, (parsec_tiled_matrix_t *)&ir->dcR);
     ir_from_gpu_vec(ir, out);
@@ -353,7 +361,9 @@ static void ir_minv(hicma_parsec_ir_t *ir, const double *in, double *out)
 /* L^-1 v (trans = 0) or L^-T v (trans = 1) with the FP64 factor in dcAd */
 static void ir_l_solve(hicma_parsec_ir_t *ir, int trans, const double *in, double *out)
 {
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if( ir->gpu_direct ) { ir_gpu_or_die(hicma_ir_gpu_l_solve(ir->gpu, trans, in, out), "L^-1 v"); return; }
+#endif
     ir_to_gpu_vec(ir, in);
     dplasma_dtrsm(ir->parsec, dplasmaLeft, dplasmaLower, trans ? dplasmaTrans : dplasmaNoTrans, dplasmaNonUnit, 1.0,
                   (parsec_tiled_matrix_t *)&ir->data->dcAd, (parsec_tiled_matrix_t *)&ir->dcR);
@@ -723,6 +733,7 @@ static void ir_preprocess(hicma_parsec_ir_t *ir, int first)
     ir->mu = ir->opt.scale ? (ir->opt.mu > 0.0 ? ir->opt.mu : IR_THETA * IR_XMAX) / (1.0 + ir->c * ir->u_eff) : 1.0;
     if( !ir->opt.scale && 0.0 == ir->c && !norms_changed ) return;
 
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if( ir->gpu_direct ) {
         /* the norms of F's tiles from the device copy of A; F itself is built
          * once the decisions are known (ir_build_gpu) */
@@ -733,7 +744,9 @@ static void ir_preprocess(hicma_parsec_ir_t *ir, int first)
             fprintf(stderr, "Error: the tile norms of F could not be computed on the GPU (--ir_gpu_direct 1)\n");
             exit(1);
         }
-    } else {
+    } else
+#endif
+    {
         ir_op_args_t args = { .ir = ir, .mu = ir->mu, .cu = ir->c * ir->u_eff, .scale = ir->opt.scale };
         memset(p->norm_tile, 0, (size_t)NT * NT * sizeof(double));
         parsec_apply(ir->parsec, PARSEC_MATRIX_LOWER, (parsec_tiled_matrix_t *)&ir->data->dcAd, ir_op_preprocess, &args);
@@ -1571,8 +1584,8 @@ void hicma_parsec_ir_fini(hicma_parsec_ir_t *ir)
     free(ir->opt.dump);
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     if( ir->dcAir_pinned ) cudaHostUnregister(ir->dcAir.mat);
-#endif
     hicma_ir_gpu_destroy(ir->gpu);
+#endif
     parsec_data_free(ir->dcAir.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&ir->dcAir);
     free(ir->d); free(ir->b); free(ir->xtrue); free(ir->x); free(ir->r); free(ir->dv); free(ir->w); free(ir->tmp);
