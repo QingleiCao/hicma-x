@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include "hicma_kernel_time.h"
 #include "potrf_L_dense_mp_gpu_fp8_adaptive.h"
+#include "hicma_parsec_ir.h"   /* hicma_parsec_ir_gemm_rec: record of the run-time GEMM decisions */
 
 /* Compile-time alternatives (-DNAME=value):
  * CALL_HCORE_DSYRK  1: low-rank SYRK update T -= U (V^T V) U^T with HCORE_dsyrk;
@@ -781,6 +782,43 @@ static int hicma_reallocate_tile_on_gpu(parsec_device_cuda_module_t *cuda_device
     return 0;
 }
 
+/* See hicma_parsec_core.h */
+int hicma_parsec_core_widen_tile_gpu(parsec_tiled_matrix_t *descA,
+                                     parsec_device_cuda_module_t *cuda_device,
+                                     parsec_gpu_task_t *gpu_task,
+                                     parsec_cuda_exec_stream_t *cuda_stream,
+                                     parsec_data_copy_t *copy,
+                                     void *T, int m, int n)
+{
+    parsec_device_gpu_module_t *gpu_device = &cuda_device->super;
+    const size_t target_bytes = (size_t)descA->mb * (size_t)descA->nb * sizeof(double);
+    parsec_data_copy_t *active_copy = copy;
+
+    if( NULL != copy && NULL != copy->original ) {
+        parsec_data_copy_t *dev_copy = PARSEC_DATA_GET_COPY(copy->original, copy->device_index);
+        if( NULL != dev_copy ) active_copy = dev_copy;
+    }
+    if( NULL == active_copy || NULL == T || T != active_copy->device_private ) {
+        fprintf(stderr, "No device copy of tile (%d, %d) to widen to FP64 on the GPU\n", m, n);
+        return -1;
+    }
+
+    /* A new buffer for the FP64 tile: the FP32 one is read by the conversion,
+     * so it is released only after the conversion has run */
+    void *wide = hicma_gpu_zone_malloc_with_evict(gpu_device, gpu_task, active_copy, target_bytes);
+    if( NULL == wide ) {
+        fprintf(stderr, "No GPU memory for the FP64 copy of tile (%d, %d) (%zu bytes)\n", m, n, target_bytes);
+        return -1;
+    }
+    HICMA_OMNICAST( omnicast_gpu_convert_2d(OMNICAST_FP32, T, descA->mb, OMNICAST_FP64, wide, descA->mb, descA->mb,
+                                            descA->nb, NULL, cuda_stream->cuda_stream) );
+    cudaStreamSynchronize(cuda_stream->cuda_stream);
+    zone_free(gpu_device->memory, T);
+    active_copy->device_private = wide;
+    hicma_update_tile_nb_elts(active_copy, gpu_task, target_bytes);
+    return 0;
+}
+
 #if !defined(PARSEC_GPU_ALLOC_PER_TILE)
 /* Bytes of the zone allocation that starts at ptr; 0 if none does */
 static size_t hicma_gpu_zone_bytes(const zone_malloc_t *zone, const void *ptr)
@@ -832,6 +870,31 @@ int hicma_gpu_stage_in(parsec_gpu_task_t *gtask, uint32_t flow_mask,
 #endif
     return parsec_default_gpu_stage_in(gtask, flow_mask, gpu_stream);
 }
+
+int hicma_parsec_core_ir_build_tile_gpu(parsec_tiled_matrix_t *descA,
+                                        parsec_gpu_task_t *gpu_task,
+                                        parsec_data_copy_t *copy,
+                                        void *T, int fp32)
+{
+    const size_t target_bytes = (size_t)descA->mb * (size_t)descA->nb * (fp32 ? sizeof(float) : sizeof(double));
+    if( NULL == copy || NULL == copy->original || NULL == T ) {
+        fprintf(stderr, "No device copy of a tile of F to build on the GPU\n");
+        return -1;
+    }
+#if !defined(PARSEC_GPU_ALLOC_PER_TILE)
+    parsec_device_module_t *dev = parsec_mca_device_get(copy->device_index);
+    if( NULL != dev && PARSEC_DEV_IS_GPU(dev->type) ) {
+        size_t have = hicma_gpu_zone_bytes(((parsec_device_gpu_module_t *)dev)->memory, T);
+        if( 0 != have && have < target_bytes ) {
+            fprintf(stderr, "The device buffer of a tile of F has %zu bytes, %zu needed\n", have, target_bytes);
+            return -1;
+        }
+    }
+#endif
+    hicma_update_tile_nb_elts(copy, gpu_task, target_bytes);
+    return 0;
+}
+
 #endif /* PARSEC_HAVE_DEV_CUDA_SUPPORT || PARSEC_HAVE_DEV_HIP_SUPPORT */
 
 /* Host buffers replaced by an FP64 promotion. Freeing pinned memory
@@ -4975,6 +5038,17 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
             params_tlr->nb_gemms[LOW_RANK_DP*counter_stride+tid] += 1;
         } else if(LOW_RANK_SP == new_decision ) {
             params_tlr->nb_gemms[LOW_RANK_SP*counter_stride+tid] += 1;
+        }
+    }
+
+    /* testing_potrf_ir --ir_dump: per-tile record of the decision just taken.
+     * Read-only for the factorization; the GEMMs of one tile run in sequence. */
+    if( NULL != hicma_parsec_ir_gemm_rec ) {
+        const int slot = DENSE_DP == new_decision ? 0 : DENSE_SP == new_decision ? 1
+                       : DENSE_HP == new_decision ? 2 : DENSE_FP8 == new_decision ? 3 : -1;
+        if( slot >= 0 ) {
+            hicma_parsec_ir_gemm_rec->count[slot][idx_C] += 1;
+            hicma_parsec_ir_gemm_rec->sum[slot][idx_C] += Anorm * Bnorm;
         }
     }
 
