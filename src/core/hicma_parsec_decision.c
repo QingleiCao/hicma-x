@@ -673,14 +673,19 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
     }
 }
 
-/* Unit roundoff the decisions assume for a GEMM run as decision: that of
- * hicma_parsec_get_precision_tile; FP64 is neglected, as there */
-static double hicma_parsec_decision_unit_roundoff(const hicma_parsec_params_t *params_tlr,
+/* Error --runtime_budget 3 charges a GEMM run as decision, relative to
+ * ||A(m, k)|| * ||A(n, k)||: the unit roundoff of
+ * hicma_parsec_get_precision_tile, times sqrt(NB) for FP32. Each entry of an
+ * FP32 GEMM sums NB products in FP32, and the rounding errors of NB additions
+ * grow like sqrt(NB) if they are uncorrelated. FP16 and FP8 GEMMs sum in FP32
+ * too, which is negligible beside the rounding of their operands. FP64 is
+ * neglected, as in hicma_parsec_get_precision_tile */
+static double hicma_parsec_decision_gemm_error(const hicma_parsec_params_t *params_tlr,
         uint16_t decision) {
     switch( decision ) {
         case DENSE_FP8:   return params_tlr->lp_eps;
         case DENSE_HP:    return HICMA_EPS_HP(params_tlr);
-        case DENSE_SP:
+        case DENSE_SP:    return EPS_SP * sqrt((double)params_tlr->NB);
         case LOW_RANK_SP: return EPS_SP;
         default:          return 0.0;
     }
@@ -697,9 +702,11 @@ static double hicma_parsec_decision_unit_roundoff(const hicma_parsec_params_t *p
  * --runtime_budget 2 to 1/sqrt(n), for errors that add up like a random walk.
  *
  * --runtime_budget 3 keeps a ledger per tile: GEMM k gets an equal share of
- * what GEMMs 0 .. k-1 left, (budget - used) / (n - k), and adds the error the
- * rule assumes for the precision it gets, u * ||A(m, k)|| * ||A(n, k)||, to
- * used. Each GEMM stays within what is left, so the tile stays within its
+ * what GEMMs 0 .. k-1 left, (budget - used) / (n - k), and adds the error
+ * charged for the precision it gets, u * ||A(m, k)|| * ||A(n, k)||, to used;
+ * for FP32, u is sqrt(NB) unit roundoffs (hicma_parsec_decision_gemm_error),
+ * and a GEMM whose share does not cover that runs in FP64.
+ * Each GEMM stays within what is left, so the tile stays within its
  * budget, as with 1; but a GEMM usually lands well under its share (the
  * precisions are 2^7 and 2^13 apart in unit roundoff), and the rest passes to
  * the later GEMMs instead of being lost. The GEMMs into a tile run one after
@@ -721,7 +728,14 @@ void hicma_parsec_get_precision_gemm(hicma_parsec_params_t *params_tlr,
             size = HUGE_VAL;    /* nothing left: FP64 */
         }
         hicma_parsec_get_precision_tile(params_tlr, new_decision, size, m, n);
-        *used += hicma_parsec_decision_unit_roundoff(params_tlr, *new_decision) * norm_update;
+#if !GENOMICS   /* there FP32 is the highest precision */
+        /* the rule let FP32 through at one unit roundoff */
+        if( DENSE_SP == *new_decision
+         && hicma_parsec_decision_gemm_error(params_tlr, DENSE_SP) * size >= budget ) {
+            *new_decision = DENSE_DP;
+        }
+#endif
+        *used += hicma_parsec_decision_gemm_error(params_tlr, *new_decision) * norm_update;
         return;
     }
     if( n > 1 ) {

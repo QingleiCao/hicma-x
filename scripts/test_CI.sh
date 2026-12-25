@@ -149,6 +149,8 @@ run potrf_runtime_decision  1 $P $COMMON --adaptive_decision_runtime 1 --check_t
 # the n GEMMs into a tile share its error budget: 1/sqrt(n) each, then a ledger per tile
 run potrf_runtime_budget    1 $P $COMMON --adaptive_decision_runtime 1 --runtime_budget 2 --check_tol 1e-7
 run potrf_runtime_ledger    1 $P $COMMON --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 1e-7
+# budget 3 charges an FP32 GEMM sqrt(NB) unit roundoffs: with one, the residual was above this bound
+run potrf_runtime_fp32_charge 1 $P --kind_of_problem 8 --sigma 1 --beta 0.1 --nu 0.5 --N 4096 --NB 256 --fixedacc 1e-8 --check 1 --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 5e-9
 run potrf_sparse_general    1 $P $COMMON --sparse 1
 run potrf_sparse_balance    1 $P $COMMON --sparse 2
 run potrf_autoband_3d       1 $P --N 5400 --NB 540 --fixedacc 1e-8 --maxrank 540 --kind_of_problem 4 --auto_band 1 --check 1 -- -mca runtime_comm_coll_bcast 0

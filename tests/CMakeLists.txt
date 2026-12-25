@@ -153,6 +153,10 @@ hicma_add_test(potrf_runtime_decision  1 ${P} ${COMMON} --adaptive_decision_runt
 hicma_add_test(potrf_runtime_budget    1 ${P} ${COMMON} --adaptive_decision_runtime 1 --runtime_budget 2 --check_tol 1e-7)
 # each GEMM gets an equal share of what the earlier GEMMs into the tile left (CPU GEMMs)
 hicma_add_test(potrf_runtime_ledger    1 ${P} ${COMMON} --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 1e-7)
+# budget 3 charges an FP32 GEMM sqrt(NB) unit roundoffs: the residual is 3e-10
+# here (3e-9 where some GEMMs run in FP16), and was 8e-9 with one, above this bound
+hicma_add_test(potrf_runtime_fp32_charge 1 ${P} --kind_of_problem 8 --sigma 1 --beta 0.1 --nu 0.5 --N 4096 --NB 256 --fixedacc 1e-8 --check 1
+               --adaptive_decision_runtime 1 --runtime_budget 3 --check_tol 5e-9)
 hicma_add_test(potrf_sparse_general    1 ${P} ${COMMON} --sparse 1)
 hicma_add_test(potrf_sparse_balance    1 ${P} ${COMMON} --sparse 2)
 # band auto-tuning on a 3-D problem (kind 4)
