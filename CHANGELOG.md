@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Run-time precision decisions (kind 10): a tile's error budget shared among its GEMMs (`--runtime_budget`)
+
+- With `--adaptive_decision_runtime 1`, each GEMM into tile (m, n) picks the
+  lowest precision whose error stays within the tile's budget
+  B = `fixedacc` × ‖A‖_F / NT. The n GEMMs into the tile could together use
+  n budgets, so the worst-case error of the factorization grew with the
+  matrix. `--runtime_budget` chooses how they share B:
+  - 0 (default): each GEMM is held to B, as before;
+  - 1: each to B/n, so the tile stays within B in the worst case;
+  - 2: each to B/√n, for errors that add up like a random walk;
+  - 3: a ledger per tile: GEMM k gets an equal share of what GEMMs
+    0 .. k-1 left, (B − used)/(n − k), and records the error the rule
+    assumes for the precision it gets. The tile stays within B in the worst
+    case, and what a GEMM does not use passes to the later ones. An FP32
+    GEMM counts as √NB unit roundoffs, not one: each entry sums NB products
+    in FP32, and uncorrelated rounding errors grow like √NB. A tile stored
+    in FP32 counts as √NB too, because its triangular solve then runs in
+    FP32. Budgets 0, 1 and 2 count one.
+- With budgets 1 and 3, the GEMM part of the residual stays within
+  `fixedacc` × ‖A‖_F for any matrix size, under the error model the
+  decision rule assumes. They run more GEMMs in FP64.
+- `--runtime_budget` without `--adaptive_decision_runtime 1`, or outside
+  0 .. 3, is refused at start-up.
+- New CTest cases `potrf_runtime_budget`, `potrf_runtime_ledger`,
+  `potrf_runtime_fp32_charge`, `potrf_runtime_fp32_tile`,
+  `runtime_budget_invalid`, `gpu_runtime_budget`, `gpu_runtime_ledger` and
+  `gpu_runtime_fp32_tile`.
+
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
 - On InfiniBand nodes where Open MPI 5 does not use UCX (for example because
@@ -143,7 +171,8 @@
   `HICMA_GEMM_SP_BF16X9`): `params->gemm_sp_tf32` becomes
   `params->gemm_sp == HICMA_GEMM_SP_TF32`, and setting it,
   `params->gemm_sp = HICMA_GEMM_SP_TF32`. New fields in the middle of the
-  struct: `mx_format_name`, `mx_format`, `lp_eps`, `mx_native`, `fp8_send`.
+  struct: `mx_format_name`, `mx_format`, `lp_eps`, `mx_native`, `fp8_send`,
+  `runtime_budget` and `budget_used`.
 - The installed headers include the new `hicma_parsec_mx.h`.
 - `--mx_format` with a kind other than 8, 9 and 10, or with `--fp8 0`, is an
   error.

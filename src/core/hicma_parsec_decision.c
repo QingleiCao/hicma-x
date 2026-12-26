@@ -598,6 +598,13 @@ int decision_datatype_tile_trmm_operand_LLN(const uint16_t *decisions, int m, in
     }
 }
 
+/* Each entry of an FP32 GEMM, and of the FP32 triangular solve of a tile stored
+ * in FP32, sums up to NB products in FP32, and the rounding errors of NB
+ * additions grow like sqrt(NB) if they are uncorrelated */
+double hicma_parsec_decision_sp_error(const hicma_parsec_params_t *params_tlr) {
+    return (3 == params_tlr->runtime_budget) ? EPS_SP * sqrt((double)params_tlr->NB) : EPS_SP;
+}
+
 /**
  * @brief Determine the precision of that tile 
  *
@@ -611,7 +618,7 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
     // Determine precision decisions based on tile norm relative to global norm and tolerance
     // Each decision checks if the normalized tile norm is below the precision-specific threshold
     bool decision_hp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / HICMA_EPS_HP(params_tlr);
-    bool decision_sp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_SP;
+    bool decision_sp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / hicma_parsec_decision_sp_error(params_tlr);
     bool decision_fp8 = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / params_tlr->lp_eps;
 
     /* No FP16 or FP8 without a GPU (unless the CPU has FP16): same rule as
@@ -671,4 +678,70 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
             *new_decision = LOW_RANK_DP;
         }
     }
+}
+
+/* Error --runtime_budget 3 charges a GEMM run as decision, relative to
+ * ||A(m, k)|| * ||A(n, k)||: what hicma_parsec_get_precision_tile counts for
+ * that precision. FP16 and FP8 GEMMs sum in FP32 too, which is negligible
+ * beside the rounding of their operands. FP64 is neglected, as in
+ * hicma_parsec_get_precision_tile */
+static double hicma_parsec_decision_gemm_error(const hicma_parsec_params_t *params_tlr,
+        uint16_t decision) {
+    switch( decision ) {
+        case DENSE_FP8:   return params_tlr->lp_eps;
+        case DENSE_HP:    return HICMA_EPS_HP(params_tlr);
+        case DENSE_SP:
+        case LOW_RANK_SP: return hicma_parsec_decision_sp_error(params_tlr);
+        default:          return 0.0;
+    }
+}
+
+/**
+ * @brief Precision of one GEMM of the run-time decisions into tile (m, n)
+ *
+ * The rule of hicma_parsec_get_precision_tile, applied to the update
+ * ||A(m, k)|| * ||A(n, k)|| of one GEMM, holds that GEMM's rounding error to
+ * the error budget of the whole tile. Tile (m, n) gets n such GEMMs
+ * (k = 0 .. n-1), whose errors add up. --runtime_budget 1 holds each to 1/n
+ * of the budget, so their sum stays within it in the worst case;
+ * --runtime_budget 2 to 1/sqrt(n), for errors that add up like a random walk.
+ *
+ * --runtime_budget 3 keeps a ledger per tile: GEMM k gets an equal share of
+ * what GEMMs 0 .. k-1 left, (budget - used) / (n - k), and adds the error
+ * charged for the precision it gets, u * ||A(m, k)|| * ||A(n, k)||, to used;
+ * for FP32, u is sqrt(NB) unit roundoffs (hicma_parsec_decision_sp_error),
+ * and a GEMM whose share does not cover that runs in FP64.
+ * Each GEMM stays within what is left, so the tile stays within its
+ * budget, as with 1; but a GEMM usually lands well under its share (the
+ * precisions are 2^7 and 2^13 apart in unit roundoff), and the rest passes to
+ * the later GEMMs instead of being lost. The GEMMs into a tile run one after
+ * the other, in the order of k, through C: no two update the same entry at
+ * once.
+ */
+void hicma_parsec_get_precision_gemm(hicma_parsec_params_t *params_tlr,
+        hicma_parsec_decision_enum_t *new_decision, double norm_update, int m, int n, int k) {
+    double size = norm_update;
+    if( 3 == params_tlr->runtime_budget ) {
+        double budget = params_tlr->fixedacc * params_tlr->norm_global / params_tlr->NT;
+        double *used = &params_tlr->budget_used[hicma_tile_idx(params_tlr, m, n)];
+        double left = budget - *used;
+        /* the rule holds u * size to the whole budget: scale the size so that
+         * it holds u * norm_update to left / (n - k) */
+        if( left > 0.0 ) {
+            size = norm_update * budget * (double)(n - k) / left;
+        } else if( norm_update > 0.0 ) {
+            size = HUGE_VAL;    /* nothing left: FP64 */
+        }
+        hicma_parsec_get_precision_tile(params_tlr, new_decision, size, m, n);
+        *used += hicma_parsec_decision_gemm_error(params_tlr, *new_decision) * norm_update;
+        return;
+    }
+    if( n > 1 ) {
+        if( 1 == params_tlr->runtime_budget ) {
+            size = norm_update * (double)n;
+        } else if( 2 == params_tlr->runtime_budget ) {
+            size = norm_update * sqrt((double)n);
+        }
+    }
+    hicma_parsec_get_precision_tile(params_tlr, new_decision, size, m, n);
 }
