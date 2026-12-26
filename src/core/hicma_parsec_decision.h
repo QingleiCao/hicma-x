@@ -282,6 +282,13 @@ void get_decisions(uint16_t *decisions, size_t size,
  * ============================================================================ */
 
 /**
+ * @brief Error the precision rules count for FP32, relative to the size of the
+ * tile or of the GEMM's update: one unit roundoff, or sqrt(NB) of them with
+ * --runtime_budget 3
+ */
+double hicma_parsec_decision_sp_error(const hicma_parsec_params_t *params_tlr);
+
+/**
  * @brief Determine the precision of that tile 
  *
  * @return The precision decision 

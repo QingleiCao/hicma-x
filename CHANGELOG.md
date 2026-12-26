@@ -17,16 +17,18 @@
     assumes for the precision it gets. The tile stays within B in the worst
     case, and what a GEMM does not use passes to the later ones. An FP32
     GEMM counts as √NB unit roundoffs, not one: each entry sums NB products
-    in FP32, and uncorrelated rounding errors grow like √NB. Budgets 0, 1
-    and 2 count one.
+    in FP32, and uncorrelated rounding errors grow like √NB. A tile stored
+    in FP32 counts as √NB too, because its triangular solve then runs in
+    FP32. Budgets 0, 1 and 2 count one.
 - With budgets 1 and 3, the GEMM part of the residual stays within
   `fixedacc` × ‖A‖_F for any matrix size, under the error model the
   decision rule assumes. They run more GEMMs in FP64.
 - `--runtime_budget` without `--adaptive_decision_runtime 1`, or outside
   0 .. 3, is refused at start-up.
 - New CTest cases `potrf_runtime_budget`, `potrf_runtime_ledger`,
-  `potrf_runtime_fp32_charge`, `runtime_budget_invalid`,
-  `gpu_runtime_budget` and `gpu_runtime_ledger`.
+  `potrf_runtime_fp32_charge`, `potrf_runtime_fp32_tile`,
+  `runtime_budget_invalid`, `gpu_runtime_budget`, `gpu_runtime_ledger` and
+  `gpu_runtime_fp32_tile`.
 
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 

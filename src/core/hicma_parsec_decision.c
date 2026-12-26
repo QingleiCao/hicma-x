@@ -598,6 +598,13 @@ int decision_datatype_tile_trmm_operand_LLN(const uint16_t *decisions, int m, in
     }
 }
 
+/* Each entry of an FP32 GEMM, and of the FP32 triangular solve of a tile stored
+ * in FP32, sums up to NB products in FP32, and the rounding errors of NB
+ * additions grow like sqrt(NB) if they are uncorrelated */
+double hicma_parsec_decision_sp_error(const hicma_parsec_params_t *params_tlr) {
+    return (3 == params_tlr->runtime_budget) ? EPS_SP * sqrt((double)params_tlr->NB) : EPS_SP;
+}
+
 /**
  * @brief Determine the precision of that tile 
  *
@@ -611,7 +618,7 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
     // Determine precision decisions based on tile norm relative to global norm and tolerance
     // Each decision checks if the normalized tile norm is below the precision-specific threshold
     bool decision_hp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / HICMA_EPS_HP(params_tlr);
-    bool decision_sp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / EPS_SP;
+    bool decision_sp = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / hicma_parsec_decision_sp_error(params_tlr);
     bool decision_fp8 = norm_tile * scalar_factore / params_tlr->norm_global  < params_tlr->fixedacc / params_tlr->lp_eps;
 
     /* No FP16 or FP8 without a GPU (unless the CPU has FP16): same rule as
@@ -674,19 +681,17 @@ void hicma_parsec_get_precision_tile(hicma_parsec_params_t *params_tlr,
 }
 
 /* Error --runtime_budget 3 charges a GEMM run as decision, relative to
- * ||A(m, k)|| * ||A(n, k)||: the unit roundoff of
- * hicma_parsec_get_precision_tile, times sqrt(NB) for FP32. Each entry of an
- * FP32 GEMM sums NB products in FP32, and the rounding errors of NB additions
- * grow like sqrt(NB) if they are uncorrelated. FP16 and FP8 GEMMs sum in FP32
- * too, which is negligible beside the rounding of their operands. FP64 is
- * neglected, as in hicma_parsec_get_precision_tile */
+ * ||A(m, k)|| * ||A(n, k)||: what hicma_parsec_get_precision_tile counts for
+ * that precision. FP16 and FP8 GEMMs sum in FP32 too, which is negligible
+ * beside the rounding of their operands. FP64 is neglected, as in
+ * hicma_parsec_get_precision_tile */
 static double hicma_parsec_decision_gemm_error(const hicma_parsec_params_t *params_tlr,
         uint16_t decision) {
     switch( decision ) {
         case DENSE_FP8:   return params_tlr->lp_eps;
         case DENSE_HP:    return HICMA_EPS_HP(params_tlr);
-        case DENSE_SP:    return EPS_SP * sqrt((double)params_tlr->NB);
-        case LOW_RANK_SP: return EPS_SP;
+        case DENSE_SP:
+        case LOW_RANK_SP: return hicma_parsec_decision_sp_error(params_tlr);
         default:          return 0.0;
     }
 }
@@ -704,7 +709,7 @@ static double hicma_parsec_decision_gemm_error(const hicma_parsec_params_t *para
  * --runtime_budget 3 keeps a ledger per tile: GEMM k gets an equal share of
  * what GEMMs 0 .. k-1 left, (budget - used) / (n - k), and adds the error
  * charged for the precision it gets, u * ||A(m, k)|| * ||A(n, k)||, to used;
- * for FP32, u is sqrt(NB) unit roundoffs (hicma_parsec_decision_gemm_error),
+ * for FP32, u is sqrt(NB) unit roundoffs (hicma_parsec_decision_sp_error),
  * and a GEMM whose share does not cover that runs in FP64.
  * Each GEMM stays within what is left, so the tile stays within its
  * budget, as with 1; but a GEMM usually lands well under its share (the
@@ -728,13 +733,6 @@ void hicma_parsec_get_precision_gemm(hicma_parsec_params_t *params_tlr,
             size = HUGE_VAL;    /* nothing left: FP64 */
         }
         hicma_parsec_get_precision_tile(params_tlr, new_decision, size, m, n);
-#if !GENOMICS   /* there FP32 is the highest precision */
-        /* the rule let FP32 through at one unit roundoff */
-        if( DENSE_SP == *new_decision
-         && hicma_parsec_decision_gemm_error(params_tlr, DENSE_SP) * size >= budget ) {
-            *new_decision = DENSE_DP;
-        }
-#endif
         *used += hicma_parsec_decision_gemm_error(params_tlr, *new_decision) * norm_update;
         return;
     }
