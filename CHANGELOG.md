@@ -93,6 +93,23 @@
   cannot factorize (see below): run `testing_KRR` with `--kind_of_cholesky 9`.
   With kind 9 the test completes on a V100. On an H100 its factorization
   reports a breakdown at the second diagonal tile; the cause is not known.
+### Run-time precision decisions (kind 10) on a GPU short of memory
+
+- A GPU GEMM that computes in FP64 promotes its FP32 tile to FP64 on the GPU.
+  It allocated the FP64 buffer inside the GEMM, where only clean copies that
+  no task refers to can be freed. When the GPU memory PaRSEC manages was
+  smaller than the matrix there were none, because the next GEMMs refer to
+  every tile that is still updated, and the run aborted in its first GEMMs
+  with `Failed to allocate FP64 dense C tile in GEMM runtime decision`. A
+  GEMM now tells PaRSEC before it starts how much room its tile needs on the
+  GPU: the FP64 size if it will promote the tile, which it works out from the
+  norm records of its operands, and the tile's present size otherwise. PaRSEC
+  makes that room when it reserves the memory of the task, where it evicts or
+  writes back other tiles and the task waits if it has to, and moves the
+  tile's GPU copy to the larger buffer (PaRSEC change, see the `dplasma`
+  submodule). The GEMM then promotes the tile in place. Tiles that are not
+  promoted keep their size, so a run that fitted in GPU memory before fits
+  as before. CTest case `gpu_runtime_lowmem`.
 
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
