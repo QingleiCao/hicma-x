@@ -28,6 +28,14 @@
   the copy its memory back either. PaRSEC now leaves such a copy its memory
   until the last task that refers to it is done (PaRSEC change, see the
   `dplasma` submodule).
+- Under a GPU memory limit, a Debug build of any kind of Cholesky stopped at
+  a PaRSEC assertion, and a Release run on two GPUs could hang when PaRSEC
+  gave up a search for GPU memory (seen with a TLR Cholesky at 40 MiB per
+  GPU). The `dplasma` submodule now carries three PaRSEC fixes for this, each
+  taken from PaRSEC's master: a task that writes a GPU copy in place takes
+  ownership of it, the check of a CPU body that is handed a GPU copy looks at
+  the host copy it reads, and a search that gives up no longer puts one copy
+  on the list of the GPU twice.
 
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
