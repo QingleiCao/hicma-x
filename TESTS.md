@@ -494,7 +494,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--KB` | int | Tile size along K; must equal NB (default: NB) |
 | `--check` | flag | Verify the results (--check, or --check 0\|1) |
 | `--check_tol` | double | Residual bound \|\|LL^T-A\|\|_F/\|\|A\|\|_F accepted by --check (default: fixedacc) |
-| `--verbose` | int | Extra verbose output: 1=normal, >1=more verbose about decisions |
+| `--verbose` | int | Extra verbose output: 1=normal, >1=more verbose about decisions, and for kind 10 on GPUs the FP32-to-FP64 promotions of the GEMMs (`GEMM_promotions`) |
 | `--help` | flag | Show this help message |
 | `--fixedrank` | int | Fixed rank threshold used in recompression stage of HCORE_GEMM |
 | `--fixedacc` | double | Fixed accuracy threshold used in recompression stage of HCORE_GEMM |

@@ -19,6 +19,9 @@
   submodule). The GEMM then promotes the tile in place. Tiles that are not
   promoted keep their size, so a run that fitted in GPU memory before fits
   as before. CTest case `gpu_runtime_lowmem`.
+- `--verbose 2` prints how many GEMMs promoted their tile from FP32 to FP64
+  and how many of them had to allocate the FP64 buffer themselves
+  (`GEMM_promotions: FP32_to_FP64= ... allocated_in_GEMM= ...`).
 - With two GPUs in one process and a memory limit, such a run could end with
   the PaRSEC message `data copies allocated by the device are still in use`
   after a correct factor. PaRSEC had taken the GPU memory of a norm record

@@ -235,12 +235,13 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     # in FP64). A GEMM that promotes an FP32 tile to FP64 asks PaRSEC for the
     # FP64 room when its memory is reserved; allocating it inside the GEMM
     # aborted the run, the memory being full of copies that other tasks still
-    # refer to.
+    # refer to. --verbose 2 prints how many GEMMs allocated it themselves: none.
     hicma_add_test(gpu_runtime_lowmem    1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8 --check 1
-                   --adaptive_decision 1 --adaptive_decision_runtime 1)
+                   --adaptive_decision 1 --adaptive_decision_runtime 1 --verbose 2)
     if(TEST gpu_runtime_lowmem)
         set_tests_properties(gpu_runtime_lowmem PROPERTIES
-            ENVIRONMENT "PARSEC_MCA_device_cuda_memory_number_of_blocks=150;PARSEC_MCA_device_hip_memory_number_of_blocks=150")
+            ENVIRONMENT "PARSEC_MCA_device_cuda_memory_number_of_blocks=150;PARSEC_MCA_device_hip_memory_number_of_blocks=150"
+            FAIL_REGULAR_EXPRESSION "allocated_in_GEMM= [1-9]")
     endif()
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take

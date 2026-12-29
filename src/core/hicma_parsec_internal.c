@@ -560,7 +560,8 @@ static int parse_arguments_parsing(int argc, char **argv, hicma_parsec_params_t 
 }
 
 /*
- * Per-worker statistics counters (nb_gemms, nb_datatype_conversions).
+ * Per-worker statistics counters (nb_gemms, nb_datatype_conversions,
+ * nb_promotions).
  * Layout of one row: [0, cores) for CPU threads indexed by es->th_id, then
  * [cores, cores + gpus*PARSEC_GPU_MAX_STREAMS) for GPU execution streams
  * (see hicma_parsec_gpu_counter_id). CPU bodies can run in GPU builds too,
@@ -579,6 +580,7 @@ static void hicma_parsec_counters_allocate(hicma_parsec_params_t *params)
 
     params->nb_gemms = (uint64_t *)calloc((NB_DECISIONS+1)*params->counter_stride, sizeof(uint64_t));
     params->nb_datatype_conversions = (uint64_t *)calloc(params->counter_stride, sizeof(uint64_t));
+    params->nb_promotions = (uint64_t *)calloc(2 * params->counter_stride, sizeof(uint64_t));
 }
 
 /*
@@ -3430,6 +3432,7 @@ void hicma_parsec_free_memory( parsec_context_t *parsec,
     free( params->rank_array );
     free( params->nb_gemms ); 
     free( params->nb_datatype_conversions );
+    free( params->nb_promotions );
     hicma_host_operand_cache_destroy( params->host_operand_cache );
     params->host_operand_cache = NULL;
     free( params->op_band );

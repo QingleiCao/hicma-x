@@ -757,6 +757,7 @@ typedef struct hicma_parsec_params_s {
     double nb_low_rank_sp;    /**< Number of low-rank single precision tiles */
     uint64_t *nb_gemms;
     uint64_t *nb_datatype_conversions;
+    uint64_t *nb_promotions;  /**< Kind 10 on GPUs, two counter rows: GEMMs that promoted their FP32 tile to FP64, and those that had to allocate the FP64 buffer themselves */
     int counter_stride;       /**< Slots per counter row: CPU threads + GPU streams */
     int counter_gpu_offset;   /**< First GPU-stream slot in a counter row */
     int fp8;                  /**< --fp8: 1 (default) use FP8 GEMMs where the GPUs support them; 0: never */

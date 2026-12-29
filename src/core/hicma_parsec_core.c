@@ -796,8 +796,10 @@ static size_t hicma_gpu_zone_bytes(const zone_malloc_t *zone, const void *ptr);
  * PaRSEC moved the copy to a buffer with that room when it reserved the
  * memory of the task (hicma_gemm_C_gpu_bytes), so the tile normally grows in
  * place. Allocating here is the fallback; it fails when the device memory is
- * full of copies that are dirty, in use or referred to by other tasks. */
-static int hicma_reallocate_tile_on_gpu(parsec_device_cuda_module_t *cuda_device,
+ * full of copies that are dirty, in use or referred to by other tasks.
+ * params_tlr->nb_promotions counts both, with --verbose 2. */
+static int hicma_reallocate_tile_on_gpu(hicma_parsec_params_t *params_tlr, int counter_id,
+                                        parsec_device_cuda_module_t *cuda_device,
                                         parsec_gpu_task_t *gpu_task,
                                         parsec_data_copy_t *active_copy,
                                         void *expected_ptr,
@@ -823,6 +825,10 @@ static int hicma_reallocate_tile_on_gpu(parsec_device_cuda_module_t *cuda_device
         return -1;
     }
 
+    if( params_tlr->verbose > 1 ) {
+        params_tlr->nb_promotions[counter_id] += 1;
+    }
+
     if( NULL != active_copy->original
             && active_copy->original->span >= target_bytes
             && NULL != active_copy->device_private ) {
@@ -840,6 +846,9 @@ static int hicma_reallocate_tile_on_gpu(parsec_device_cuda_module_t *cuda_device
 #endif
 
     old_ptr = active_copy->device_private;
+    if( params_tlr->verbose > 1 ) {
+        params_tlr->nb_promotions[params_tlr->counter_stride + counter_id] += 1;
+    }
 
     /* Allocate the larger buffer first so a failed grow cannot drop C. */
     new_ptr = hicma_gpu_zone_malloc_with_evict(gpu_device, gpu_task, active_copy, target_bytes);
@@ -5129,7 +5138,8 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu( void *thi
                     cpu_copy = PARSEC_DATA_GET_COPY(c_copy->original, 0);
                 }
                 active_copy = (NULL != c_dev_copy) ? c_dev_copy : c_copy;
-                if( 0 != hicma_reallocate_tile_on_gpu(cuda_device, gpu_task, active_copy, C, target_bytes,
+                if( 0 != hicma_reallocate_tile_on_gpu(params_tlr, counter_id, cuda_device, gpu_task,
+                                                         active_copy, C, target_bytes,
                                                          cuda_stream->cuda_stream, m, n, k, &new_C) ) {
                     HICMA_GPU_TIME_RETURN;
                 }

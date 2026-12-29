@@ -469,6 +469,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
         memset(params->nb_datatype_conversions, 0,
                (size_t)params->counter_stride * sizeof(uint64_t));
     }
+    if( NULL != params->nb_promotions ) {
+        memset(params->nb_promotions, 0,
+               (size_t)2 * params->counter_stride * sizeof(uint64_t));
+    }
     /* Per-tile POTRF info: a failure of an earlier factorization must not
      * make the TRSMs of this one skip their tiles (hicma_parsec_potrf_failed) */
     if( NULL != params->info_gpu ) {
@@ -678,7 +682,7 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
          * between ranks, so reduce the per-worker slots locally first and
          * only exchange a fixed-size array of totals. Totals land in slot 0. */
         int counter_stride = params->counter_stride;
-        uint64_t totals[NB_DECISIONS+2] = {0};
+        uint64_t totals[NB_DECISIONS+4] = {0};
         for( int i = 0; i < NB_DECISIONS+1; i++ ) {
             for( int j = 0; j < counter_stride; j++ ) {
                 totals[i] += params->nb_gemms[i*counter_stride+j];
@@ -686,8 +690,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
         }
         for( int j = 0; j < counter_stride; j++ ) {
             totals[NB_DECISIONS+1] += params->nb_datatype_conversions[j];
+            totals[NB_DECISIONS+2] += params->nb_promotions[j];
+            totals[NB_DECISIONS+3] += params->nb_promotions[counter_stride+j];
         }
-        MPI_Allreduce(MPI_IN_PLACE, totals, NB_DECISIONS+2, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+        MPI_Allreduce(MPI_IN_PLACE, totals, NB_DECISIONS+4, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
         for( int i = 0; i < NB_DECISIONS+1; i++ ) {
             params->nb_gemms[i*counter_stride] = totals[i];
         }
@@ -696,6 +702,10 @@ int hicma_parsec_potrf( parsec_context_t *parsec,
             fprintf(stderr, GRN"Number_of_GEMMs: DENSE_DP= %lu DENSE_SP= %lu DENSE_HP= %lu DENSE_FP8= %lu LOW_RANK_DP= %lu LOW_RANK_SP= %lu Number_of_Datatype_Conversions= %lu\n"RESET,
                     params->nb_gemms[DENSE_DP*counter_stride], params->nb_gemms[DENSE_SP*counter_stride], params->nb_gemms[DENSE_HP*counter_stride],
                     params->nb_gemms[DENSE_FP8*counter_stride], params->nb_gemms[LOW_RANK_DP*counter_stride], params->nb_gemms[LOW_RANK_SP*counter_stride], params->nb_datatype_conversions[0]);
+            if( params->adaptive_decision_runtime && params->gpus > 0 ) {
+                fprintf(stderr, GRN"GEMM_promotions: FP32_to_FP64= %lu allocated_in_GEMM= %lu\n"RESET,
+                        totals[NB_DECISIONS+2], totals[NB_DECISIONS+3]);
+            }
             if( params->fp8_enabled ) {
                 fprintf(stderr, GRN"DENSE_FP8 GEMMs: format= %s kernel= cublasLtMatmul\n"RESET,
                         HICMA_MX_NONE == params->mx_format ? "fp8_e4m3_tile_scaled" : hicma_mx_formats[params->mx_format].name);
