@@ -80,9 +80,10 @@ run() {
     fi
 }
 
-# A kind 10 case with HICMA_NORM_META=verify: the GEMMs read every norm record
-# from the device as well as from the host copy, and the case fails on any that
-# differs. Several ranks share the first GPU, so each may use 40 % of its memory.
+# A kind 10 case with HICMA_NORM_META=verify: the GEMMs and SYRKs read every
+# norm record from the device as well as from the host copy, and the case fails
+# on any that differs. Several ranks share the first GPU, so each may use 40 %
+# of its memory.
 run_norm_verify() {
     local name=$1 ranks=$2 log rc; shift 2
     if [ "$ranks" -gt 1 ]; then

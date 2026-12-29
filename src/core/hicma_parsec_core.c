@@ -123,8 +123,8 @@ static void hicma_gpu_read_norm_meta(parsec_potrf_stream_workspace_t *ws,
  * 0.2.0); "verify" reads the device and also the host copy, and counts the
  * records where both are there and differ. Set to any value, the reads are
  * counted and printed at exit; unset, nothing is counted. Read once under
- * pthread_once: the GPU managers of a rank can reach their first GEMM at the
- * same time. */
+ * pthread_once: the GPU managers of a rank can reach their first GEMM or SYRK
+ * at the same time. */
 enum { HICMA_NORM_META_HOST = 0, HICMA_NORM_META_DEVICE = 1, HICMA_NORM_META_VERIFY = 2 };
 static pthread_once_t hicma_norm_meta_once = PTHREAD_ONCE_INIT;
 static int hicma_norm_meta_mode_v, hicma_norm_meta_stats_v;
@@ -155,13 +155,13 @@ __attribute__((destructor)) static void hicma_norm_meta_report(void)
     }
 }
 
-/* The {norm, precision} record a GEMM reads comes from TRSM, which pushes it
- * out to the host (its C_norm flow has pushout set), or from another rank, in
- * which case it arrives on the host. Reading it from the device costs a round
- * trip per GEMM (about 23,000 copies and 11,000 synchronizations, 0.4 s of
- * manager-thread time, for N = 40960 on an H100), during which the GPU runs
- * out of work. So the record is taken from the host copy when that copy can be
- * shown to hold it:
+/* The {norm, precision} record a GEMM or a SYRK reads comes from TRSM, which
+ * pushes it out to the host (its C_norm flow has pushout set), or from another
+ * rank, in which case it arrives on the host. Reading it from the device costs
+ * a round trip per task (for the GEMMs about 23,000 copies and 11,000
+ * synchronizations, 0.4 s of manager-thread time, for N = 40960 on an H100),
+ * during which the GPU runs out of work. So the record is taken from the host
+ * copy when that copy can be shown to hold it:
  * - Lifetime: the task holds a reference on the copy it reads (`used`), and
  *   the only path that reclaims a host copy, the release of a self-contained
  *   data in PaRSEC's data.c, gives up while a copy of the data has more than
@@ -193,7 +193,7 @@ static int hicma_norm_meta_host_copy(parsec_data_copy_t *used, hicma_tile_meta_t
     return ok;
 }
 
-/* hicma_norm_meta_host_copy(), counted: every lookup, by a GEMM or by the
+/* hicma_norm_meta_host_copy(), counted: every lookup, by a GEMM, a SYRK or the
  * stage-in sizing of a remote operand (hicma_trim_remote_operand), adds to
  * host_reads or unavailable when HICMA_NORM_META is set. */
 int hicma_norm_meta_from_host(parsec_data_copy_t *used, hicma_tile_meta_t *meta)
@@ -4429,7 +4429,8 @@ void hicma_parsec_core_syrk_gpu( parsec_tiled_matrix_t* descA,
 }
 
 
-void hicma_parsec_core_syrk_runtime_decision_gpu( parsec_tiled_matrix_t* descA,
+void hicma_parsec_core_syrk_runtime_decision_gpu( void *this_task_,
+        parsec_tiled_matrix_t* descA,
         hicma_parsec_params_t *params_tlr,
         parsec_potrf_workspace_t *ws_gpu,
         parsec_device_cuda_module_t *cuda_device,
@@ -4439,6 +4440,8 @@ void hicma_parsec_core_syrk_runtime_decision_gpu( parsec_tiled_matrix_t* descA,
 {
 
     int counter_id = hicma_parsec_gpu_counter_id(params_tlr, cuda_device, cuda_stream);
+    __parsec_potrf_L_dense_mp_gpu_fp8_adaptive_potrf_dsyrk_task_t *this_task =
+        (__parsec_potrf_L_dense_mp_gpu_fp8_adaptive_potrf_dsyrk_task_t *)this_task_;
     if(!params_tlr->adaptive_decision_runtime) {
         fprintf(stderr, "in SYRK, it needs to enable adaptive_decision_runtime\n");
         return;
@@ -4464,7 +4467,8 @@ void hicma_parsec_core_syrk_runtime_decision_gpu( parsec_tiled_matrix_t* descA,
 #endif
 
     hicma_tile_meta_t A_meta = { 0.0, (double)DENSE_DP };
-    hicma_gpu_read_norm_meta(stream_found, A_norm, &A_meta, NULL, NULL);
+    hicma_norm_meta_read(stream_found, A_norm, HICMA_FLOW_COPY(this_task, A_norm), &A_meta,
+                         NULL, NULL, NULL);
     uint16_t Aprecision = hicma_tile_meta_precision(&A_meta);
 
     if( IS_DENSE(m, k) ) {
