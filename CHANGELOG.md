@@ -31,6 +31,11 @@
   the copy its memory back either. Such data now goes away with its last user
   (fix from PaRSEC's master, see the `dplasma` submodule). CTest case
   `gpu_runtime_lowmem_tight` (50 MiB of GPU memory).
+- By default there is no GPU operand cache (`--operand_cache`) when the GPU
+  memory PaRSEC manages has room for fewer than 20 FP64 tiles beside the work
+  buffers. The cache keeps its tiles where the allocator put them. In so
+  little memory they cut the rest into pieces too small for a tile, and a run
+  could hang, also with the static decisions (kind 5).
 - Under a GPU memory limit, a Debug build of any kind of Cholesky stopped at
   a PaRSEC assertion, and a Release run on two GPUs could hang when PaRSEC
   gave up a search for GPU memory (seen with a TLR Cholesky at 40 MiB per

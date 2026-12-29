@@ -521,7 +521,7 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
 | `--fp8` | int | FP8 GEMMs in kinds 8, 9 and 10: 1 (default) use them when every GPU has compute capability >= 8.9; 0: never (those tiles use HP) |
 | `--fp8_scaling` | int | FP8 GEMMs: 1 (default) scale each operand tile by a power of two from its max entry; 0: unscaled |
 | `--mx_format` | string | Format of the GEMMs of the FP8 tier in kinds 8, 9 and 10: `none` (default, FP8 E4M3 scaled per tile), `mxfp8` or `nvfp4`; compute capability 10.0 and CUDA 12.9 or newer |
-| `--operand_cache` | int | GEMM operand tiles kept converted to the GEMM precision for reuse. GPU GEMMs: FP8, FP16/BF16, FP32 per GPU; -1 (default): up to 2*NT tiles per precision, each at most 5% of the GPU memory PaRSEC manages, taken when needed. CPU GEMMs of kind 10 with runtime decisions (processes without GPUs): FP32 copies of the FP64 panel tiles in host memory, each freed after the last GEMM of the process that reads it; -1 (default): up to a quarter of the process's panel tiles (at least 2*NT), taken when needed. 0: off (convert per GEMM); > 0: up to that many tiles per precision (GPU) or in all (host) |
+| `--operand_cache` | int | GEMM operand tiles kept converted to the GEMM precision for reuse. GPU GEMMs: FP8, FP16/BF16, FP32 per GPU; -1 (default): up to 2*NT tiles per precision, each at most 5% of the GPU memory PaRSEC manages, taken when needed; none if that memory has room for fewer than 20 FP64 tiles. CPU GEMMs of kind 10 with runtime decisions (processes without GPUs): FP32 copies of the FP64 panel tiles in host memory, each freed after the last GEMM of the process that reads it; -1 (default): up to a quarter of the process's panel tiles (at least 2*NT), taken when needed. 0: off (convert per GEMM); > 0: up to that many tiles per precision (GPU) or in all (host) |
 | `--flush_subnormals` | int | CPU threads: 1 (default) flush subnormal results to zero and read subnormal inputs as zero (FTZ/DAZ on x86-64, FZ on AArch64) while HiCMA-X runs: low-precision BLAS on tiles with tiny entries no longer pays for subnormal arithmetic (2.0-2.5x for the mixed-precision kinds on a Broadwell CPU); 0: IEEE subnormals. GPU kernels and OmniCast conversions are not affected |
 | `--arena_pinned_memory` | flag | PaRSEC's arena buffers (received and temporary tiles) in pinned host memory: 1 on, 0 off. Default: on in HIP processes with two or more GPUs (needed there), off otherwise (on CUDA it made two processes sharing an A100 6 % slower) |
 | `--adaptive_maxrank` | int | In -D 6, adaptively set the maxrank used in Cholesky based on the generation |
@@ -638,8 +638,9 @@ Generated from the option table in `src/core/hicma_parsec_internal.c`.
    no longer changes after its TRSM and its conversion depends only on the
    tile, so results are bit-identical. The caches take GPU memory only when a
    conversion happens (by default up to 2*NT tiles and 5 % of the memory
-   PaRSEC manages, per cache); when one is full, the least recently used tile
-   is converted again. On an H100 at N = 45056, FP8-heavy factorizations run
+   PaRSEC manages, per cache, and none if there is room for fewer than 20 FP64
+   tiles); when one is full, the least recently used tile is converted
+   again. On an H100 at N = 45056, FP8-heavy factorizations run
    1.07-1.08x faster. The CPU GEMMs of kind 10 (runtime precision decisions,
    processes without GPUs) keep the FP32 copy of each FP64 panel tile until
    the last GEMM of the process that reads it, instead of converting it per

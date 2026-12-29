@@ -197,8 +197,9 @@ parsec_potrf_stream_workspace_t *lookup_gpu_workspace( parsec_device_cuda_module
  * @brief Create an operand cache of a GPU (see hicma_operand_cache_t)
  *
  * Up to --operand_cache slots of slot_bytes, or by default (-1) two panels
- * (2 NT tiles) and at most 5% of the device memory zone; taken from the zone
- * only when first needed. NULL when off.
+ * (2 NT tiles) and at most 5% of the device memory zone, none if the zone has
+ * room for fewer than 20 FP64 tiles; taken from the zone only when first
+ * needed. NULL when off.
  */
 static hicma_operand_cache_t *hicma_operand_cache_create(parsec_device_cuda_module_t *cuda_device,
         hicma_parsec_params_t *params, int mb, size_t slot_bytes)
@@ -210,6 +211,11 @@ static hicma_operand_cache_t *hicma_operand_cache_create(parsec_device_cuda_modu
     long nslots = params->operand_cache;
     if( nslots < 0 ) {
         size_t zone_bytes = (size_t)zone->max_segment * zone->unit_size;
+        /* A slot stays where the zone puts it. Next to a few tiles only, the
+         * slots cut the free room into pieces too small for one more tile,
+         * and the GEMMs, which need three at once, wait forever. The work
+         * buffers are allocated before this, the tiles after it. */
+        if( zone_bytes - zone_in_use(zone) < 20 * (size_t)mb * mb * sizeof(double) ) return NULL;
         long cap = (long)(zone_bytes / 20 / slot_bytes);
         nslots = 2L * params->NT;
         if( nslots > cap ) nslots = cap;
