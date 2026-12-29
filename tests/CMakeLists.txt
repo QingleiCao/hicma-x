@@ -243,6 +243,16 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
             ENVIRONMENT "PARSEC_MCA_device_cuda_memory_number_of_blocks=150;PARSEC_MCA_device_hip_memory_number_of_blocks=150"
             FAIL_REGULAR_EXPRESSION "allocated_in_GEMM= [1-9]")
     endif()
+    # The same run with 50 MiB, of which the work buffers take 32: room for
+    # nine FP64 tiles. The run hangs if PaRSEC may not take the memory of the
+    # norm records (16 bytes in a block of 512 KiB) that waiting GEMMs refer to.
+    hicma_add_test(gpu_runtime_lowmem_tight 1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8 --check 1
+                   --adaptive_decision 1 --adaptive_decision_runtime 1 --verbose 2)
+    if(TEST gpu_runtime_lowmem_tight)
+        set_tests_properties(gpu_runtime_lowmem_tight PROPERTIES TIMEOUT 180
+            ENVIRONMENT "PARSEC_MCA_device_cuda_memory_number_of_blocks=100;PARSEC_MCA_device_hip_memory_number_of_blocks=100"
+            FAIL_REGULAR_EXPRESSION "allocated_in_GEMM= [1-9]")
+    endif()
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
     # is one GPU where there is only one) and on another rank: the GEMMs take
     # the norm records from the host copy. HICMA_NORM_META=verify reads the

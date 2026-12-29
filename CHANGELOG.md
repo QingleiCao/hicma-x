@@ -26,11 +26,11 @@
   the PaRSEC message `data copies allocated by the device are still in use`
   after a correct factor. PaRSEC had taken the GPU memory of a norm record
   that GEMMs still referred to and left the empty copy for its data to
-  release. PaRSEC never releases the data of a `NEW` flow, which a norm
+  release. PaRSEC never released the data of a `NEW` flow, which a norm
   record is, and when the remaining GEMMs ran on the other GPU nothing gave
-  the copy its memory back either. PaRSEC now leaves such a copy its memory
-  until the last task that refers to it is done (PaRSEC change, see the
-  `dplasma` submodule).
+  the copy its memory back either. Such data now goes away with its last user
+  (fix from PaRSEC's master, see the `dplasma` submodule). CTest case
+  `gpu_runtime_lowmem_tight` (50 MiB of GPU memory).
 - Under a GPU memory limit, a Debug build of any kind of Cholesky stopped at
   a PaRSEC assertion, and a Release run on two GPUs could hang when PaRSEC
   gave up a search for GPU memory (seen with a TLR Cholesky at 40 MiB per
