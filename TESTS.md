@@ -211,6 +211,11 @@ tier and the emulated FP32 GEMMs; precisions decided before the factorization
 - One process per node is the fastest layout; several ranks per GPU work but
   need `-- --mca device_cuda_memory_use <percent>` (`device_hip_memory_use`
   on AMD GPUs) so that each rank reserves only a share of the device memory.
+- On AMD GPUs, HIP maps the streams of each priority to at most
+  `GPU_MAX_HW_QUEUES` hardware queues, 4 by default, and streams that share a
+  queue wait for each other. PaRSEC's 4 execution streams need these 4 queues:
+  leave the variable unset, a lower value slows the factorization down. A
+  higher one does not help, and AMD recommends 4 at most.
 - Multi-rank GPU runs send tiles straight from GPU memory only when the MPI
   library says it reads GPU memory (Open MPI's `MPIX_Query_rocm_support` or
   `MPIX_Query_cuda_support`, MPICH's `MPIX_GPU_query_support`); otherwise

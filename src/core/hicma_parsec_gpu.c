@@ -685,6 +685,29 @@ static int hicma_gpu_mx_warmup( const hicma_parsec_params_t *params, parsec_potr
 #endif
 
 /**
+ * @brief Create a private stream for reading the runtime-decision metadata
+ *
+ * HIP maps the streams of each priority to at most GPU_MAX_HW_QUEUES (4 by
+ * default) hardware queues, and streams that share a queue wait for each other.
+ * The stream takes the highest priority there, like PaRSEC's copy streams, so
+ * that a read of a few bytes does not wait for the kernels of an execution
+ * stream.
+ *
+ * @param[out] stream The new non-blocking stream
+ * @return cudaSuccess, or the error of the GPU runtime
+ */
+static cudaError_t hicma_gpu_create_norm_meta_stream( cudaStream_t *stream ) {
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    int least_priority, greatest_priority;
+    hipError_t status = hipDeviceGetStreamPriorityRange(&least_priority, &greatest_priority);
+    if( hipSuccess != status ) return status;
+    return hipStreamCreateWithPriority(stream, hipStreamNonBlocking, greatest_priority);
+#else
+    return cudaStreamCreateWithFlags(stream, cudaStreamNonBlocking);
+#endif
+}
+
+/**
  * @brief Initialize GPU temporary buffer
  *
  * Initializes GPU temporary buffers for matrix operations including
@@ -754,7 +777,7 @@ void gpu_temporay_buffer_init( hicma_parsec_data_t *data, hicma_parsec_params_t 
              * runtime-decision {norm, precision} metadata (see the struct). */
             {
                 parsec_potrf_stream_workspace_t *sw = &data->ws_gpu->gpu_workspace[i].stream_workspace[j];
-                int meta_ok = (cudaSuccess == cudaStreamCreateWithFlags(&sw->norm_meta_stream, cudaStreamNonBlocking));
+                int meta_ok = (cudaSuccess == hicma_gpu_create_norm_meta_stream(&sw->norm_meta_stream));
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
                 meta_ok = meta_ok && (hipSuccess == hipHostMalloc((void **)&sw->norm_meta_host, 4 * sizeof(double), hipHostMallocDefault));
 #else
