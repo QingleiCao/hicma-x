@@ -763,8 +763,10 @@ void hicma_parsec_core_gemm_denseC_denseA_denseB_runtime_decision_gpu(void *this
  * of the body, from the {norm, precision} records of A and B (A_norm, B_norm:
  * the copies the task reads) on the host. If a record is not on the host the
  * FP64 size is returned: the tile may then get room it does not need.
+ * The tile's size comes from C, the copy the task has. This runs for every
+ * GEMM, and data_of() would walk over the tile columns each time.
  */
-size_t hicma_gemm_C_gpu_bytes(hicma_parsec_params_t *params_tlr, parsec_tiled_matrix_t *descA,
+size_t hicma_gemm_C_gpu_bytes(hicma_parsec_params_t *params_tlr, parsec_tiled_matrix_t *descA, parsec_data_copy_t *C,
                               parsec_data_copy_t *A_norm, parsec_data_copy_t *B_norm, int m, int n);
 
 /**

@@ -206,10 +206,10 @@ int hicma_norm_meta_from_host(parsec_data_copy_t *used, hicma_tile_meta_t *meta)
 
 /* See hicma_parsec_core.h. The lookups are not counted (HICMA_NORM_META): the
  * GEMM body reads the same records again. */
-size_t hicma_gemm_C_gpu_bytes(hicma_parsec_params_t *params_tlr, parsec_tiled_matrix_t *descA,
+size_t hicma_gemm_C_gpu_bytes(hicma_parsec_params_t *params_tlr, parsec_tiled_matrix_t *descA, parsec_data_copy_t *C,
                               parsec_data_copy_t *A_norm, parsec_data_copy_t *B_norm, int m, int n)
 {
-    const size_t span = descA->super.data_of(&descA->super, m, n)->span;
+    const size_t span = C->original->span;
     const size_t dp_bytes = (size_t)descA->mb * descA->nb * sizeof(double);
     hicma_tile_meta_t A_meta, B_meta;
     uint16_t decision;
