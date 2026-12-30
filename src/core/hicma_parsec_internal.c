@@ -962,6 +962,13 @@ void parse_arguments(int *_argc, char*** _argv, hicma_parsec_params_t *params)
 
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     parsec_setenv_mca_param( "device_hip_enabled", value, &environ );
+    /* Reserve 94 % of the free GPU memory instead of PaRSEC's 95 %, unless the
+     * user chose a value. Each hardware queue of HIP takes GPU memory (20 MB on
+     * a Radeon VII with ROCm 6.3.2) that hipMemGetInfo hardly reports, and the
+     * norm streams have queues of their own (hicma_gpu_create_norm_meta_stream):
+     * with 95 %, hipBLAS could run out of memory on a 16 GB GPU. */
+    if( NULL == getenv("PARSEC_MCA_device_hip_memory_use") )
+        parsec_setenv_mca_param( "device_hip_memory_use", "94", &environ );
 #endif
     free(value);
 

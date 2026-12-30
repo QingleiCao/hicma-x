@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Hardware queues on AMD GPUs
+
+- HIP maps the streams of a process to at most 4 hardware queues per GPU
+  (`GPU_MAX_HW_QUEUES`), and streams that share a queue wait for each other.
+  PaRSEC's 4 execution streams shared 2 of them, so kernels that could overlap
+  ran one after the other, and the norm reads of kind 10 waited for kernels.
+  PaRSEC's 2 copy streams and the streams of the norm reads now have the
+  highest priority, for which HIP has separate queues, so every execution
+  stream has a queue of its own. HiCMA-X now lets PaRSEC reserve 94 % of the
+  free GPU memory on AMD GPUs instead of 95 %, because each hardware queue
+  takes GPU memory too; `device_hip_memory_use` still sets another value.
+  Nothing changes on NVIDIA GPUs.
+
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
 - On InfiniBand nodes where Open MPI 5 does not use UCX (for example because
