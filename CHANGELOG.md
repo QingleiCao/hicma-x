@@ -10,9 +10,10 @@
   ran one after the other, and the norm reads of kind 10 waited for kernels.
   PaRSEC's 2 copy streams and the streams of the norm reads now have the
   highest priority, for which HIP has separate queues, so every execution
-  stream has a queue of its own. PaRSEC reserves 94 % of the free GPU memory
-  by default on HIP instead of 95 %, because each hardware queue takes GPU
-  memory too. Nothing changes on NVIDIA GPUs.
+  stream has a queue of its own. HiCMA-X now lets PaRSEC reserve 94 % of the
+  free GPU memory on AMD GPUs instead of 95 %, because each hardware queue
+  takes GPU memory too; `device_hip_memory_use` still sets another value.
+  Nothing changes on NVIDIA GPUs.
 
 ### Hang of multi-rank runs over Open MPI's `uct` BTL
 
