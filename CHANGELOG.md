@@ -74,6 +74,12 @@
   used only when it is valid and has the version the task reads; otherwise
   the GEMM reads the GPU as before. Results are unchanged; kind 10 ran 10 to
   20 % faster in most cases on an H100.
+- The GPU SYRKs of kind 10 take the record of their operand the same way; they
+  still made the device-to-host copy and the synchronization, one per SYRK.
+  Results are unchanged. At N = 40960, `--fixedacc 1e-8`, the Cholesky was
+  1.9 % (NB = 1024) and 3.7 % (NB = 512) faster on a Radeon VII. On a V100 the
+  reads took 0.8 % and 1.4 % of the Cholesky time, and no change of that time
+  was measured.
 - `HICMA_NORM_META=host|device|verify` chooses the path (`device`: the 0.2.0
   behaviour) and, when set, prints the counts of the reads at exit.
 - Fix: the stage-in sizing of an operand from another rank

@@ -691,7 +691,8 @@ void hicma_parsec_core_syrk_gpu(parsec_tiled_matrix_t* descA,
                                 parsec_cuda_exec_stream_t *cuda_stream,
                                 void *T, void *A, int m, int k, int Arank);
 
-void hicma_parsec_core_syrk_runtime_decision_gpu(parsec_tiled_matrix_t* descA,
+void hicma_parsec_core_syrk_runtime_decision_gpu(void *this_task_,
+                                                 parsec_tiled_matrix_t* descA,
                                                  hicma_parsec_params_t *params_tlr,
                                                  parsec_potrf_workspace_t *ws_gpu,
                                                  parsec_device_cuda_module_t *cuda_device,

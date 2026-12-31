@@ -232,10 +232,11 @@ if(HICMA_PARSEC_HAVE_CUDA OR HICMA_PARSEC_HAVE_HIP)
     hicma_add_test(gpu_runtime_admem_realloc 1 ${P} --kind_of_problem 3 --N 8192 --NB 512 --gpus 1 --fixedacc 1e-8 --check 1
                    --adaptive_decision 1 --adaptive_decision_runtime 1 --adaptive_memory 1)
     # Kind 10 with GEMM operands made on another GPU of the rank (--gpus 2, which
-    # is one GPU where there is only one) and on another rank: the GEMMs take
-    # the norm records from the host copy. HICMA_NORM_META=verify reads the
-    # device copy as well, and the case fails on any record that differs. The
-    # two ranks share the first GPU, so each may use 40 % of its memory.
+    # is one GPU where there is only one) and on another rank: the GEMMs and
+    # SYRKs take the norm records from the host copy. HICMA_NORM_META=verify
+    # reads the device copy as well, and the case fails on any record that
+    # differs. The two ranks share the first GPU, so each may use 40 % of its
+    # memory.
     hicma_add_test(gpu_runtime_2gpu      1 ${P} --kind_of_problem 2 --N 8192 --NB 512 --gpus 2 --check 1
                    --adaptive_decision_runtime 1 --check_tol 1e-7)
     hicma_add_test(gpu_runtime_np2       2 ${P} ${G} --adaptive_decision_runtime 1 --check_tol 1e-7)
